@@ -170,6 +170,14 @@ export interface I_HierarchicalLabel extends I_Label {
 
 export interface I_HierarchicalSheetPin extends I_HierarchicalLabel {}
 
+/** A netclass flag: a directive label (SCH_DIRECTIVE_LABEL). */
+export interface I_DirectiveLabel extends I_Label {
+    /** Pin length in mm; KiCad's default is 100 mils. */
+    length?: number;
+    shape: "dot" | "round" | "diamond" | "rectangle";
+    properties: I_Property[];
+}
+
 export type PinElectricalType =
     | "input"
     | "output"
@@ -418,6 +426,7 @@ export interface I_KicadSch {
     net_labels?: I_NetLabel[];
     global_labels?: I_GlobalLabel[];
     hierarchical_labels?: I_HierarchicalLabel[];
+    directive_labels?: I_DirectiveLabel[];
     symbols?: I_SchematicSymbol[];
     no_connects?: I_NoConnect[];
     drawings?: (

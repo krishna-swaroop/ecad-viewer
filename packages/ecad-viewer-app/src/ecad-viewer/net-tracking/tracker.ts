@@ -77,6 +77,11 @@ export class NetTracker {
     }
 
     /** The main view's highlighted nets, for the world view's sheets too. */
+    /** Netclass styles changed: the world view's sheets repaint. */
+    restyle() {
+        this.#scenes?.restyle();
+    }
+
     set_highlighted_nets(nets: readonly SchematicNetMembers[]) {
         this.#nets = nets;
         this.#scenes?.set_highlighted_nets(nets);

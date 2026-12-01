@@ -121,7 +121,7 @@ const theme: Theme = {
         label_global: Color.from_css("rgb(132, 0, 0)"),
         label_hier: Color.from_css("rgb(114, 86, 0)"),
         label_local: Color.from_css("rgb(15, 15, 15)"),
-        // netclass_flag: Color.from_css("rgb(72, 72, 72)"),
+        netclass_flag: Color.from_css("rgb(72, 72, 72)"),
         no_connect: Color.from_css("rgb(0, 0, 132)"),
         note: Color.from_css("rgb(0, 0, 194)"),
         // note_background: Color.from_css("rgba(0, 0, 0, 0.000)"),

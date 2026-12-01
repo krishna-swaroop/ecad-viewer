@@ -385,6 +385,22 @@ function parseGlobalLabel(expr: Parseable): S.I_GlobalLabel {
     ) as unknown as S.I_GlobalLabel;
 }
 
+/** A netclass flag (SCH_DIRECTIVE_LABEL); KiCad writes `netclass_flag`. */
+function parseDirectiveLabel(expr: Parseable): S.I_DirectiveLabel {
+    return parse_expr(
+        expr,
+        P.start("netclass_flag"),
+        P.positional("text", T.string),
+        P.pair("length", T.number),
+        P.pair("shape", T.string),
+        P.item("at", parseAt),
+        P.atom("fields_autoplaced"),
+        P.item("effects", parseEffects),
+        P.pair("uuid", T.string),
+        P.collection("properties", "property", T.item(parseProperty)),
+    ) as unknown as S.I_DirectiveLabel;
+}
+
 function parseHierarchicalLabel(expr: Parseable): S.I_HierarchicalLabel {
     return parse_expr(
         expr,
@@ -516,7 +532,13 @@ function parseVariant(expr: Parseable): S.I_SchematicVariant {
         name: parsed["name"] ?? "",
         fields: parsed["fields"] ?? [],
     };
-    for (const token of ["dnp", "exclude_from_sim", "in_bom", "on_board", "in_pos_files"] as const) {
+    for (const token of [
+        "dnp",
+        "exclude_from_sim",
+        "in_bom",
+        "on_board",
+        "in_pos_files",
+    ] as const) {
         if (parsed[token] !== undefined) variant[token] = parsed[token];
     }
     return variant;
@@ -579,7 +601,11 @@ function parseSchematicSymbol(expr: Parseable): S.I_SchematicSymbol {
                             P.pair("value", T.string),
                             P.pair("unit", T.number),
                             P.pair("footprint", T.string),
-                            P.collection("variants", "variant", T.item(parseVariant)),
+                            P.collection(
+                                "variants",
+                                "variant",
+                                T.item(parseVariant),
+                            ),
                         ),
                     ),
                 ),
@@ -639,7 +665,11 @@ function parseSchematicSheet(expr: Parseable): S.I_SchematicSheet {
                             P.start("path"),
                             P.positional("path", T.string),
                             P.pair("page", T.string),
-                            P.collection("variants", "variant", T.item(parseVariant)),
+                            P.collection(
+                                "variants",
+                                "variant",
+                                T.item(parseVariant),
+                            ),
                         ),
                     ),
                 ),
@@ -760,6 +790,22 @@ export class SchematicParser {
                 "hierarchical_labels",
                 "hierarchical_label",
                 T.item(parseHierarchicalLabel),
+            ),
+            P.collection(
+                "directive_labels",
+                "netclass_flag",
+                T.item(parseDirectiveLabel),
+            ),
+            P.collection(
+                "directive_labels",
+                "directive_label",
+                T.item((e: Parseable) =>
+                    parseDirectiveLabel(
+                        Array.isArray(e) && e[0] == "directive_label"
+                            ? ["netclass_flag", ...e.slice(1)]
+                            : e,
+                    ),
+                ),
             ),
 
             P.collection("symbols", "symbol", T.item(parseSchematicSymbol)),

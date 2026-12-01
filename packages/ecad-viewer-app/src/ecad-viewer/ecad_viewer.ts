@@ -1,6 +1,7 @@
 import { later } from "../base/async";
 import { NetTracker, type NetInstancePage } from "./net-tracking";
 import type { SchematicNetMembers } from "../viewers/schematic/net-highlight";
+import type { SchematicNetclassMembers } from "../kicad/netclass";
 import { listen } from "../base/events";
 import { BBox, Vec2 } from "../base/math";
 import {
@@ -122,6 +123,7 @@ export type {
 } from "./host-adapter";
 export type { EcadNetRef, EcadHighlightChangeDetail } from "./highlight";
 export type { SchematicNetMembers } from "../viewers/schematic/net-highlight";
+export type { SchematicNetclassMembers } from "../kicad/netclass";
 export { EcadHighlightChangeEvent } from "./highlight";
 export type { NetStatistics, NetStatisticsRef } from "../kicad/net_statistics";
 export {
@@ -2656,6 +2658,26 @@ export class ECadViewer extends KCUIElement implements InputContainer {
         this.#tracker.set_highlighted_nets(nets);
     }
 
+    /**
+     * Tell the schematic which netclass each wire, bus, label, junction and
+     * sheet pin is in, per sheet instance. Items set to nothing are in
+     * Default. Their colour, width and line style then follow the classes in
+     * the `.kicad_pro`, as in KiCad, wherever the item sets none of its own.
+     */
+    public async setSchematicNetClasses(
+        entries: readonly SchematicNetclassMembers[],
+    ): Promise<void> {
+        await this.ready;
+        this.#project.set_schematic_netclasses(entries);
+        this.#restyle_schematics();
+    }
+
+    #restyle_schematics() {
+        this.#safe_schematic_viewer()?.restyle();
+        this.#schematic_inset_provider?.restyle();
+        this.#tracker.restyle();
+    }
+
     public focusHighlightedNets(): boolean {
         return this.#safe_board_viewer()?.focus_highlighted_nets() ?? false;
     }
@@ -4282,12 +4304,18 @@ export class ECadViewer extends KCUIElement implements InputContainer {
      * identical.
      */
     #text_vars_snapshot(): string {
-        const vars = this.#project.settings.text_variables ?? {};
-        return JSON.stringify(
+        const settings = this.#project.settings;
+        const vars = settings.text_variables ?? {};
+        // Netclass styles and dash ratios are painted too.
+        return JSON.stringify([
             Object.keys(vars)
                 .sort()
                 .map((k) => [k, vars[k]]),
-        );
+            (settings.net_settings as { classes?: unknown } | undefined)
+                ?.classes ?? null,
+            settings.schematic?.drawing?.dashed_lines_dash_length_ratio,
+            settings.schematic?.drawing?.dashed_lines_gap_length_ratio,
+        ]);
     }
 
     #text_vars_changed(before: string): boolean {
@@ -4295,6 +4323,8 @@ export class ECadViewer extends KCUIElement implements InputContainer {
     }
 
     #repaint_for_new_project_settings() {
+        this.#schematic_inset_provider?.restyle();
+        this.#tracker.restyle();
         for (const viewer of [
             this.#safe_schematic_viewer(),
             this.#safe_board_viewer(),

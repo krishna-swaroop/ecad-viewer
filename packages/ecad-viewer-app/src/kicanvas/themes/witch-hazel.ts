@@ -127,6 +127,7 @@ const theme: Theme = {
         sheet_fields: Color.from_css("rgb(129, 255, 190)"),
         sheet_filename: Color.from_css("rgb(78, 129, 137)"),
         sheet_label: Color.from_css("rgb(129, 255, 190)"),
+        netclass_flag: Color.from_css("rgb(174, 129, 255)"),
         sheet_name: Color.from_css("rgb(129, 238, 255)"),
         value: Color.from_css("rgb(129, 238, 255)"),
         wire: Color.from_css("rgb(174, 129, 255)"),

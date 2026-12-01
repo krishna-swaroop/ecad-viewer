@@ -128,6 +128,12 @@ export class SchematicInsetProvider implements InsetProvider {
      * The main view switched design variant: every scene follows (DNP and
      * fitted state come from the variant) and open insets re-render.
      */
+    /** Netclass styles changed: every scene repaints. */
+    restyle() {
+        for (const scene of this.#scenes.values()) scene.viewer.restyle();
+        for (const listener of this.#listeners) listener();
+    }
+
     set_variant(name: string | null) {
         for (const scene of this.#scenes.values())
             scene.viewer.set_variant(name);

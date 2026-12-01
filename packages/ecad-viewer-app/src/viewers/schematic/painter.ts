@@ -16,16 +16,19 @@ import {
     Renderer,
 } from "../../graphics";
 import { type SchematicTheme } from "../../kicad";
+import type { Stroke } from "../../kicad/common";
 import * as schematic_items from "../../kicad/schematic";
 import { TextAttributes } from "../../kicad/text";
 import { LibText, SchField, SchText, StrokeFont } from "../../kicad/text";
 import { dnp_marker_bbox, dnp_marker_color, paint_dnp_cross } from "./dnp";
 import { LayerNames, LayerSet, ViewLayer } from "./layers";
+import { stroke_line_style } from "./line-style";
 import { SchematicMeasurer } from "./measure";
 import { BaseSchematicPainter, SchematicItemPainter } from "./painters/base";
 import {
     GlobalLabelPainter,
     HierarchicalLabelPainter,
+    DirectiveLabelPainter,
     HierarchicalSheetPinPainter,
     NetLabelPainter,
 } from "./painters/label";
@@ -120,7 +123,36 @@ class PolylinePainter extends SchematicItemPainter {
     }
 }
 
-class WirePainter extends SchematicItemPainter {
+/**
+ * Wires, buses and bus entries resolve colour, width and line style the way
+ * SCH_LINE and SCH_BUS_ENTRY_BASE do: the item's own stroke first, then the
+ * netclass of the net it is on, then the theme's layer colour.
+ */
+abstract class ConnectionLinePainter extends SchematicItemPainter {
+    protected paint_line(
+        pts: Vec2[],
+        item: { uuid?: string; stroke: Stroke },
+        kind: "wire" | "bus",
+    ) {
+        const netclass = this.netclass(item.uuid);
+        const own_width = item.stroke.width;
+        const width =
+            own_width > 0
+                ? own_width
+                : kind == "bus"
+                  ? netclass.bus_width
+                  : netclass.wire_width;
+        const style =
+            stroke_line_style(item.stroke.type) ?? netclass.line_style;
+        const color = this.item_color(
+            item.stroke.color ?? netclass.color,
+            kind == "bus" ? this.theme.bus : this.theme.wire,
+        );
+        this.styled_line(pts, width, style, color);
+    }
+}
+
+class WirePainter extends ConnectionLinePainter {
     classes = [schematic_items.Wire];
 
     layers_for(item: schematic_items.Wire) {
@@ -128,13 +160,11 @@ class WirePainter extends SchematicItemPainter {
     }
 
     paint(layer: ViewLayer, w: schematic_items.Wire) {
-        this.gfx.line(
-            new Polyline(w.pts, this.gfx.state.stroke_width, this.theme.wire),
-        );
+        this.paint_line(w.pts, w, "wire");
     }
 }
 
-class BusPainter extends SchematicItemPainter {
+class BusPainter extends ConnectionLinePainter {
     classes = [schematic_items.Bus];
 
     layers_for(item: schematic_items.Bus) {
@@ -142,17 +172,11 @@ class BusPainter extends SchematicItemPainter {
     }
 
     paint(layer: ViewLayer, w: schematic_items.Bus) {
-        this.gfx.line(
-            new Polyline(
-                w.pts,
-                schematic_items.DefaultValues.bus_width,
-                this.theme.bus,
-            ),
-        );
+        this.paint_line(w.pts, w, "bus");
     }
 }
 
-class BusEntryPainter extends SchematicItemPainter {
+class BusEntryPainter extends ConnectionLinePainter {
     classes = [schematic_items.BusEntry];
 
     layers_for(item: schematic_items.BusEntry) {
@@ -160,12 +184,11 @@ class BusEntryPainter extends SchematicItemPainter {
     }
 
     paint(layer: ViewLayer, be: schematic_items.BusEntry) {
-        this.gfx.line(
-            new Polyline(
-                [be.at.position, be.at.position.add(be.size)],
-                schematic_items.DefaultValues.wire_width,
-                this.theme.wire,
-            ),
+        // A `bus_entry` is a wire-to-bus entry: it draws as a wire.
+        this.paint_line(
+            [be.at.position, be.at.position.add(be.size)],
+            be,
+            "wire",
         );
     }
 }
@@ -312,10 +335,15 @@ class JunctionPainter extends SchematicItemPainter {
     }
 
     paint(layer: ViewLayer, j: schematic_items.Junction) {
-        const color = this.theme.junction;
-        this.gfx.circle(
-            new Circle(j.at.position, (j.diameter || 1) / 2, color),
+        const netclass = this.netclass(j.uuid);
+        const color = this.item_color(
+            j.color ?? netclass.color,
+            this.theme.junction,
         );
+        // SCH_JUNCTION::getEffectiveShape: at least 170% of the net's wire
+        // width, so a junction never vanishes into a thick wire.
+        const diameter = Math.max(j.diameter || 1, netclass.wire_width * 1.7);
+        this.gfx.circle(new Circle(j.at.position, diameter / 2, color));
     }
 }
 
@@ -448,7 +476,24 @@ class PropertyPainter extends SchematicItemPainter {
         }
 
         const font_color = p.effects.font.color;
-        if (font_color.is_transparent_black) {
+        if (
+            p.parent instanceof schematic_items.Label &&
+            font_color.is_transparent_black
+        ) {
+            // SCH_FIELD::GetFieldColor: a label's field takes the label's
+            // netclass colour, else its layer's (SCH_FIELD::GetDefaultLayer).
+            const layer_color =
+                p.parent instanceof schematic_items.DirectiveLabel &&
+                (p.name == "Netclass" || p.name == "Component Class")
+                    ? this.theme.netclass_flag
+                    : this.theme.fields;
+            color = this.dim_if_needed(
+                this.item_color(
+                    this.netclass(p.parent.uuid).color,
+                    layer_color,
+                ),
+            );
+        } else if (font_color.is_transparent_black) {
             // The color was not specified.
             switch (p.name) {
                 case "Reference":
@@ -457,9 +502,12 @@ class PropertyPainter extends SchematicItemPainter {
                 case "Value":
                     color = this.theme.value;
                     break;
+                // KiCad writes `Sheetname`/`Sheetfile`; older files spaced them.
+                case "Sheetname":
                 case "Sheet name":
                     color = this.theme.sheet_name;
                     break;
+                case "Sheetfile":
                 case "Sheet file":
                     color = this.theme.sheet_filename;
                     break;
@@ -682,8 +730,12 @@ class SchematicSheetPainter extends SchematicItemPainter {
     }
 
     #paint(layer: ViewLayer, ss: schematic_items.SchematicSheet) {
-        const outline_color = this.dim_if_needed(this.theme.sheet);
-        const fill_color = this.dim_if_needed(this.theme.sheet_background);
+        const outline_color = this.dim_if_needed(
+            this.item_color(ss.border_color, this.theme.sheet),
+        );
+        const fill_color = this.dim_if_needed(
+            this.item_color(ss.background_color, this.theme.sheet_background),
+        );
         const bbox = sheet_body_bbox(ss);
 
         if (layer.name == LayerNames.interactive) {
@@ -695,13 +747,13 @@ class SchematicSheetPainter extends SchematicItemPainter {
         }
 
         if (layer.name == LayerNames.symbol_foreground) {
-            this.gfx.line(
-                Polyline.from_BBox(
-                    bbox,
-                    this.gfx.state.stroke_width,
-                    outline_color,
-                ),
-            );
+            // SCH_SHEET::GetPenWidth: the border width, else the default
+            // line width.
+            const width =
+                ss.stroke?.width > 0
+                    ? ss.stroke.width
+                    : schematic_items.DefaultValues.line_width;
+            this.gfx.line(Polyline.from_BBox(bbox, width, outline_color));
         }
 
         if (layer.name == LayerNames.symbol_field) {
@@ -941,6 +993,7 @@ export class SchematicPainter extends BaseSchematicPainter {
             new GlobalLabelPainter(this, gfx),
             new HierarchicalLabelPainter(this, gfx),
             new HierarchicalSheetPinPainter(this, gfx),
+            new DirectiveLabelPainter(this, gfx),
             new SchematicSheetPainter(this, gfx),
             new ImagePainter(this, gfx),
             new TablePainter(this, gfx),

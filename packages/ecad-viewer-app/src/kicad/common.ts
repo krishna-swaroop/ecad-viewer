@@ -283,6 +283,11 @@ export class Stroke {
     width: number;
     type: "dash" | "dot" | "dash_dot" | "dash_dot_dot" | "solid" | "default" =
         "default";
+    /**
+     * The item's own colour. Undefined when unset, including KiCad's
+     * `(color 0 0 0 0)`, which is COLOR4D::UNSPECIFIED rather than an
+     * invisible colour.
+     */
     color?: Color;
 
     constructor(expr: commonProto.I_Stroke) {
@@ -290,12 +295,13 @@ export class Stroke {
             this.width = expr.width;
             this.type = expr.type ?? "default";
             if (expr.color) {
-                this.color = new Color(
+                const color = new Color(
                     expr.color.r,
                     expr.color.g,
                     expr.color.b,
                     expr.color.a,
                 );
+                if (!color.is_transparent_black) this.color = color;
             }
         }
     }
