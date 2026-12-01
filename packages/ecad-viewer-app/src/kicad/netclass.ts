@@ -79,7 +79,9 @@ function parse_entry(raw: unknown): NetclassEntry | undefined {
                 ? Number.MAX_SAFE_INTEGER
                 : typeof entry["priority"] == "number"
                   ? entry["priority"]
-                  : 0,
+                  : // KiCad's NETCLASS constructor: an entry with no priority
+                    // outranks one with priority 0.
+                    -1,
         color: parse_color(entry["schematic_color"]),
         wire_width: parse_mils(entry["wire_width"]),
         bus_width: parse_mils(entry["bus_width"]),

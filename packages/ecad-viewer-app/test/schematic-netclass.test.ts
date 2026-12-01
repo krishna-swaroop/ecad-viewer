@@ -201,6 +201,18 @@ suite("netclass table", () => {
         expect(with_default_colour.resolve("X,Default").color).to.be.undefined;
     });
 
+    test("a class with no priority outranks priority 0, as in KiCad", () => {
+        const table = new NetclassTable({
+            classes: [
+                { name: "Z", priority: 0, schematic_color: "rgb(1, 1, 1)" },
+                { name: "A", schematic_color: "rgb(2, 2, 2)" },
+            ],
+        });
+        expect(table.resolve("A,Z").color?.to_css()).to.equal(
+            new Color(2 / 255, 2 / 255, 2 / 255, 1).to_css(),
+        );
+    });
+
     test("an undefined class or no project falls back to KiCad's Default", () => {
         expect(table.resolve("NOPE").color).to.be.undefined;
         const builtin = new NetclassTable().resolve(undefined);
