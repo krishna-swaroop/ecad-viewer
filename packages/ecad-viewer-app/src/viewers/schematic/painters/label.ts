@@ -8,6 +8,7 @@ import { Color } from "../../../base/color";
 import { Angle, Vec2 } from "../../../base/math";
 import * as schematic_items from "../../../kicad/schematic";
 import { SchText, StrokeFont } from "../../../kicad/text";
+import { Circle } from "../../../graphics";
 import { LayerNames, ViewLayer } from "../layers";
 import { SchematicItemPainter } from "./base";
 
@@ -51,7 +52,17 @@ export abstract class LabelPainter extends SchematicItemPainter {
             this.get_schematic_text_offset(l, schtext),
         );
 
-        const color = this.dim_if_needed(this.color);
+        // A label's own text colour, else its net's netclass colour, else the
+        // layer colour (SCH_LABEL_BASE::GetLabelColor). It also colours the
+        // outline.
+        const color = this.dim_if_needed(
+            this.item_color(
+                l.effects.font.color.is_transparent_black
+                    ? this.netclass(l.uuid).color
+                    : l.effects.font.color,
+                this.color,
+            ),
+        );
 
         this.gfx.state.push();
         this.gfx.state.stroke = color;
@@ -387,6 +398,11 @@ export class HierarchicalLabelPainter extends LabelPainter {
 export class HierarchicalSheetPinPainter extends HierarchicalLabelPainter {
     override classes: any[] = [schematic_items.HierarchicalSheetPin];
 
+    /** SCH_SHEET_PIN lives on LAYER_SHEETLABEL, not LAYER_HIERLABEL. */
+    override get color() {
+        return this.theme.sheet_label;
+    }
+
     override paint(layer: ViewLayer, l: schematic_items.HierarchicalSheetPin) {
         // Sheet pins are painted as free-standing items, outside the sheet's
         // own paint pass, so the sheet has to be published here for them to
@@ -399,4 +415,120 @@ export class HierarchicalSheetPinPainter extends HierarchicalLabelPainter {
             this.view_painter.current_sheet = undefined;
         }
     }
+}
+
+/**
+ * A netclass flag (SCH_PAINTER::draw( SCH_DIRECTIVE_LABEL )): a stem from the
+ * attach point ending in a dot, circle, diamond or rectangle, plus its
+ * fields. Its colour ignores nets: its own text colour, else the netclass
+ * reference layer.
+ */
+export class DirectiveLabelPainter extends SchematicItemPainter {
+    override classes: any[] = [schematic_items.DirectiveLabel];
+
+    override layers_for(item: schematic_items.DirectiveLabel) {
+        return [LayerNames.label, LayerNames.symbol_field];
+    }
+
+    override paint(layer: ViewLayer, l: schematic_items.DirectiveLabel) {
+        if (layer.name == LayerNames.symbol_field) {
+            for (const property of l.properties) {
+                this.view_painter.paint_item(layer, property);
+            }
+            return;
+        }
+
+        const color = this.dim_if_needed(
+            this.item_color(l.effects.font.color, this.theme.netclass_flag),
+        );
+        // GetPenWidth: the text pen width, else the default line width.
+        const width =
+            l.effects.font.thickness > 0
+                ? l.effects.font.thickness
+                : schematic_items.DefaultValues.line_width;
+        const shape = directive_label_shape(l);
+
+        if (l.shape == "dot" || l.shape == "round") {
+            const [start, neck, centre] = shape;
+            this.gfx.line([start!, neck!], width, color);
+            const radius = centre!.sub(neck!).magnitude;
+            if (l.shape == "dot") {
+                this.gfx.circle(new Circle(centre!, radius, color));
+            } else {
+                this.gfx.arc(
+                    centre!,
+                    radius,
+                    Angle.from_degrees(0),
+                    Angle.from_degrees(360),
+                    width,
+                    color,
+                );
+            }
+        } else {
+            this.gfx.line(shape, width, color);
+        }
+    }
+}
+
+/**
+ * SCH_DIRECTIVE_LABEL::CreateGraphicShape: the outline, pointing away from
+ * the attach point. KiCad keeps the angle upright and turns it into a spin
+ * style with the horizontal justification.
+ */
+export function directive_label_shape(l: schematic_items.DirectiveLabel) {
+    const MIL = 0.0254;
+    const length = l.length;
+    const size = 20 * MIL;
+    let s = size;
+    let pts: Vec2[];
+    switch (l.shape) {
+        case "dot":
+        case "round":
+            if (l.shape == "dot") s = size * 0.7;
+            pts = [
+                new Vec2(0, 0),
+                new Vec2(0, length - s),
+                new Vec2(0, length),
+            ];
+            break;
+        case "diamond":
+            pts = [
+                new Vec2(0, 0),
+                new Vec2(0, length - s),
+                new Vec2(-2 * size, length),
+                new Vec2(0, length + s),
+                new Vec2(2 * size, length),
+                new Vec2(0, length - s),
+                new Vec2(0, 0),
+            ];
+            break;
+        case "rectangle":
+        default:
+            s = size * 0.8;
+            pts = [
+                new Vec2(0, 0),
+                new Vec2(0, length - s),
+                new Vec2(-2 * s, length - s),
+                new Vec2(-2 * s, length + s),
+                new Vec2(2 * s, length + s),
+                new Vec2(2 * s, length - s),
+                new Vec2(0, length - s),
+                new Vec2(0, 0),
+            ];
+            break;
+    }
+
+    // The parser keeps the angle upright (EDA_ANGLE::KeepUpright, so 0 or
+    // 90) and the spin style then follows the horizontal justification
+    // (SCH_LABEL_BASE::GetSpinStyle).
+    const rotation = ((l.at.rotation % 360) + 360) % 360;
+    const vertical =
+        (rotation > 45 && rotation <= 135) ||
+        (rotation > 225 && rotation < 315);
+    const right = l.effects.justify.horizontal == "right";
+    // LEFT: as drawn (down); RIGHT: 180; UP: -90; BOTTOM: 90 (y down).
+    const turn = vertical ? (right ? 90 : -90) : right ? 0 : 180;
+    const angle = Angle.from_degrees(turn);
+    const at = l.at.position;
+    return pts.map((p) => angle.rotate_point(p).add(at));
 }

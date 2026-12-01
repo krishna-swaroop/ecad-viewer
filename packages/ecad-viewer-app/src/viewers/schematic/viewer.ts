@@ -174,7 +174,23 @@ export class SchematicViewer extends DocumentViewer<
         // A warm scene belongs to one (page, variant) pair; restoring a
         // default-design scene for a named variant would silently show the
         // wrong assembly state.
-        return `${this.#instance_context?.sheet_path ?? ""}\u0000${this.get_variant() ?? ""}`;
+        const netclasses = (
+            this.#instance_context?.document.project as
+                | { netclass_revision?: number }
+                | undefined
+        )?.netclass_revision;
+        return `${this.#instance_context?.sheet_path ?? ""}\u0000${this.get_variant() ?? ""}\u0000${netclasses ?? 0}`;
+    }
+
+    /**
+     * Repaint after the project's netclass styles or assignments changed:
+     * wire, label and junction colours, widths and line styles follow them.
+     */
+    restyle() {
+        if (this.document && this.painter) {
+            this.paint();
+            this.draw();
+        }
     }
 
     get sch_name() {

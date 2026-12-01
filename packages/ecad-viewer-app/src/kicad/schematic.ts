@@ -20,6 +20,11 @@ import {
     unescape_string,
 } from "./common";
 import { get_image_ppi } from "./get_image_ppi";
+import {
+    NetclassTable,
+    type NetclassAssignments,
+    type NetclassStyle,
+} from "./netclass";
 import { try_symbol_transform_matrix } from "./symbol-transform";
 import { schematicProto } from "kicad-parser";
 import {
@@ -84,6 +89,7 @@ export class KicadSch {
     junctions: Junction[] = [];
     net_labels: NetLabel[] = [];
     global_labels: GlobalLabel[] = [];
+    directive_labels: DirectiveLabel[] = [];
     hierarchical_labels: HierarchicalLabel[] = [];
     symbols = new Map<string, SchematicSymbol>();
     no_connects: NoConnect[] = [];
@@ -148,6 +154,9 @@ export class KicadSch {
             data.global_labels?.map(
                 (l: schematicProto.I_GlobalLabel) => new GlobalLabel(l, this),
             ) ?? [];
+        this.directive_labels =
+            data.directive_labels?.map((l) => new DirectiveLabel(l, this)) ??
+            [];
         this.hierarchical_labels =
             data.hierarchical_labels?.map(
                 (l: schematicProto.I_HierarchicalLabel) =>
@@ -234,6 +243,7 @@ export class KicadSch {
         yield* this.net_labels;
         yield* this.global_labels;
         yield* this.hierarchical_labels;
+        yield* this.directive_labels;
         yield* this.no_connects;
         yield* this.symbols.values();
         yield* this.drawings;
@@ -326,6 +336,15 @@ export interface VariantAwareProject {
     >;
 }
 
+/** What a schematic context needs from the project to resolve netclasses. */
+export interface NetclassAwareProject {
+    netclass_table?: NetclassTable;
+    schematic_netclasses?: NetclassAssignments;
+}
+
+/** KiCad's built-in Default, for a document without a project. */
+const BUILTIN_NETCLASS = new NetclassTable();
+
 export class SchematicInstanceContext {
     /**
      * Pin this context to one variant regardless of the project's selection.
@@ -414,6 +433,23 @@ export class SchematicInstanceContext {
 
     sheet_dnp(sheet: SchematicSheet): boolean {
         return this.sheet_flags(sheet).dnp;
+    }
+
+    /**
+     * The netclass style of the net an item is on in this instance: the
+     * class the host assigned it, else Default (every net KiCad has not
+     * classified is in Default).
+     */
+    netclass(uuid: string | undefined): NetclassStyle {
+        const project = this.document.project as
+            | NetclassAwareProject
+            | undefined;
+        const table = project?.netclass_table;
+        if (!table) return BUILTIN_NETCLASS.default_style;
+        const name = uuid
+            ? project.schematic_netclasses?.netclass_of(this.sheet_path, uuid)
+            : undefined;
+        return table.resolve(name);
     }
 
     /**
@@ -752,12 +788,14 @@ export class Junction {
         this.at = new At(data.at);
         this.diameter = data.diameter;
         if (data.color) {
-            this.color = new Color(
+            const color = new Color(
                 data.color.r,
                 data.color.g,
                 data.color.b,
                 data.color.a,
             );
+            // `(color 0 0 0 0)` is KiCad's "unspecified".
+            if (!color.is_transparent_black) this.color = color;
         }
         this.uuid = data.uuid;
     }
@@ -1168,6 +1206,30 @@ export class HierarchicalLabel extends Label {
             this.uuid = data.uuid;
             this.shape = data.shape as LabelShapes;
         }
+    }
+}
+
+/**
+ * A netclass flag (SCH_DIRECTIVE_LABEL): a stem ending in a shape, with
+ * fields such as "Netclass" that assign a class to the net it touches.
+ */
+export class DirectiveLabel extends Label {
+    shape: "dot" | "round" | "diamond" | "rectangle" = "round";
+    /** Stem length in mm; KiCad's default is 100 mils. */
+    length = 2.54;
+    properties: Property[] = [];
+
+    constructor(data: schematicProto.I_DirectiveLabel, parent?: KicadSch) {
+        super(parent);
+        this.text = data.text ?? "";
+        this.at = new At(data.at);
+        this.effects = new Effects(data.effects);
+        this.fields_autoplaced = data.fields_autoplaced ?? false;
+        this.uuid = data.uuid;
+        this.shape = data.shape ?? "round";
+        if (data.length !== undefined) this.length = data.length;
+        this.properties =
+            data.properties?.map((p) => new Property(p, this)) ?? [];
     }
 }
 
@@ -2192,6 +2254,17 @@ export class SchematicSheet {
         return this.properties.get(name)?.text;
     }
 
+    /** The sheet's own border colour, if set (SCH_SHEET::GetBorderColor). */
+    get border_color(): Color | undefined {
+        return this.stroke?.color;
+    }
+
+    /** The sheet's own fill colour, if set (SCH_SHEET::GetBackgroundColor). */
+    get background_color(): Color | undefined {
+        const color = this.fill?.color;
+        return color && !color.is_transparent_black ? color : undefined;
+    }
+
     get sheetname() {
         return (
             this.get_property_text("Sheetname") ??
@@ -2262,6 +2335,7 @@ export type SchematicNode =
     | NetLabel
     | GlobalLabel
     | HierarchicalLabel
+    | DirectiveLabel
     | LibSymbols
     | LibSymbol
     | Property

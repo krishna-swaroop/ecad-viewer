@@ -144,6 +144,8 @@ export interface SchematicTheme extends BaseTheme {
     sheet_fields: Color;
     sheet_filename: Color;
     sheet_label: Color;
+    /** LAYER_NETCLASS_REFS: netclass flags and their Netclass fields. */
+    netclass_flag: Color;
     sheet_name: Color;
     value: Color;
     wire: Color;

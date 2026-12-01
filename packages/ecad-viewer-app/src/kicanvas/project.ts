@@ -11,6 +11,11 @@ import { Logger } from "../base/log";
 import { dirname } from "../base/paths";
 
 import { DrawingSheet, KicadPCB, KicadSch, ProjectSettings } from "../kicad";
+import {
+    NetclassAssignments,
+    NetclassTable,
+    type SchematicNetclassMembers,
+} from "../kicad/netclass";
 import { merge_board_pods, parse_drawing_sheet } from "kicad-parser";
 import * as Comlink from "comlink";
 import {
@@ -321,6 +326,33 @@ export class Project extends EventTarget implements IDisposable {
     resolve_text_var(name: string): string | undefined {
         return this.settings.text_variables?.[name];
     }
+
+    /**
+     * Which netclass each schematic item is in, per sheet instance, as the
+     * host last set it. The viewer has no netlist of its own.
+     */
+    schematic_netclasses: NetclassAssignments = new NetclassAssignments();
+
+    /** Bumped whenever the netclass assignments change; keys cached scenes. */
+    netclass_revision = 0;
+
+    set_schematic_netclasses(entries: readonly SchematicNetclassMembers[]) {
+        this.schematic_netclasses = new NetclassAssignments(entries);
+        this.netclass_revision++;
+    }
+
+    #netclass_table?: { settings: ProjectSettings; table: NetclassTable };
+
+    /** The `.kicad_pro` netclasses; rebuilt when the settings are replaced. */
+    get netclass_table(): NetclassTable {
+        if (this.#netclass_table?.settings !== this.settings) {
+            this.#netclass_table = {
+                settings: this.settings,
+                table: new NetclassTable(this.settings.net_settings),
+            };
+        }
+        return this.#netclass_table.table;
+    }
     _root_schematic_page?: ProjectPage;
     _pages_by_path: Map<string, ProjectPage> = new Map();
 
@@ -401,6 +433,8 @@ export class Project extends EventTarget implements IDisposable {
         this.active_variant = source.active_variant;
         this._found_cjk = source._found_cjk;
         this.settings = source.settings;
+        this.schematic_netclasses = source.schematic_netclasses;
+        this.netclass_revision = source.netclass_revision;
         this._root_schematic_page = source._root_schematic_page;
         this._pages_by_path = new Map(source._pages_by_path);
         this.#perf_accum = null;
