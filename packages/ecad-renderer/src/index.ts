@@ -6,7 +6,12 @@ export { renderFootprint } from "./footprint";
 export { renderSchematic, renderPcb } from "./render";
 export type {
     Footprint,
+    FootprintLayerPreset,
+    FootprintLayerState,
+    FootprintRenderController,
+    MeasureState,
     Pcb,
+    RenderController,
     RenderOptions,
     RenderResult,
     Schematic,
