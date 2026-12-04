@@ -6,7 +6,11 @@ import {
     renderSymbol,
 } from "../../ecad-renderer/src";
 import { LayerNames } from "../src/viewers/schematic/layers";
-import type { ProbeEvent } from "../../ecad-renderer/src/types";
+import type {
+    FootprintLayerState,
+    MeasureState,
+    ProbeEvent,
+} from "../../ecad-renderer/src/types";
 
 /**
  * The renderer draws a library symbol or footprint POD on its own, reusing the
@@ -549,5 +553,293 @@ suite("rendering a library asset", () => {
         viewer.on_click(pad.bbox.center);
 
         expect(probes).to.deep.equal([{ phase: "clear" }]);
+    });
+});
+
+suite("the footprint controller", () => {
+    // A catalog reviewer inspects the layers of a footprint and measures it
+    // before release. FOOTPRINT has two pads on F.Cu, F.Paste and F.Mask,
+    // a courtyard line and a silkscreen reference.
+    const cleanup: Array<() => void> = [];
+    teardown(() => {
+        while (cleanup.length) cleanup.pop()!();
+    });
+
+    type PadView = {
+        at: { position: { x: number; y: number } };
+    };
+    type ViewerView = {
+        board: { footprints: Array<{ pads: PadView[] }> };
+        viewport: {
+            camera: {
+                world_to_screen(position: { x: number; y: number }): {
+                    x: number;
+                    y: number;
+                };
+            };
+        };
+        on_click(position: { x: number; y: number }): void;
+    };
+
+    async function render(
+        options: Parameters<typeof renderFootprint>[1] = {},
+        source = FOOTPRINT,
+    ) {
+        const container = sized_container();
+        const result = await renderFootprint(parseFootprint(source), {
+            canvas: container.firstElementChild as HTMLCanvasElement,
+            ...options,
+        });
+        cleanup.push(() => {
+            result.dispose();
+            container.remove();
+        });
+        return { result, viewer: result.viewer as ViewerView };
+    }
+
+    /** Click the canvas over a pad centre. The footprint sits at the origin. */
+    function click_pad(
+        canvas: HTMLCanvasElement,
+        viewer: ViewerView,
+        pad: PadView,
+    ) {
+        const screen = viewer.viewport.camera.world_to_screen(pad.at.position);
+        const rect = canvas.getBoundingClientRect();
+        canvas.dispatchEvent(
+            new MouseEvent("click", {
+                clientX: rect.left + screen.x,
+                clientY: rect.top + screen.y,
+                bubbles: true,
+            }),
+        );
+    }
+
+    const names = (layers: FootprintLayerState[]) =>
+        layers.map((layer) => layer.name);
+    const visible = (layers: FootprintLayerState[]) =>
+        layers.filter((layer) => layer.visible).map((layer) => layer.name);
+    const isolated = (layers: FootprintLayerState[]) =>
+        layers.filter((layer) => layer.highlighted).map((layer) => layer.name);
+
+    test("lists only the layers the footprint uses, in UI order", async () => {
+        const { result } = await render();
+        const layers = result.controller.layers();
+        expect(names(layers)).to.deep.equal([
+            "F.Cu",
+            "F.Paste",
+            "F.SilkS",
+            "F.Mask",
+            "F.CrtYd",
+        ]);
+        expect(layers[0]).to.include({
+            name: "F.Cu",
+            visible: true,
+            highlighted: false,
+        });
+        expect(layers[0]!.color).to.be.a("string").and.not.equal("");
+    });
+
+    test("expands layer wildcards to the front and back layer", async () => {
+        const through_hole = FOOTPRINT.replace(
+            '(pad "1" smd roundrect (at -0.7875 0) (size 0.875 0.95)\n    (layers "F.Cu" "F.Paste" "F.Mask")',
+            '(pad "1" thru_hole circle (at -0.7875 0) (size 0.875 0.875) (drill 0.4)\n    (layers "*.Cu" "*.Mask")',
+        );
+        expect(through_hole).to.not.equal(FOOTPRINT);
+        const { result } = await render({}, through_hole);
+        expect(names(result.controller.layers())).to.deep.equal([
+            "F.Cu",
+            "B.Cu",
+            "F.Paste",
+            "F.SilkS",
+            "F.Mask",
+            "B.Mask",
+            "F.CrtYd",
+        ]);
+    });
+
+    test("sets the visibility of a used layer", async () => {
+        const changes: FootprintLayerState[][] = [];
+        const { result } = await render({
+            onLayersChange: (layers) => changes.push(layers),
+        });
+        const controller = result.controller;
+
+        expect(controller.setLayerVisible("F.Paste", false)).to.equal(true);
+        expect(visible(controller.layers())).to.deep.equal([
+            "F.Cu",
+            "F.SilkS",
+            "F.Mask",
+            "F.CrtYd",
+        ]);
+        expect(changes).to.have.length(1);
+        expect(changes[0]).to.deep.equal(controller.layers());
+
+        // B.Cu exists on the host board but not in the footprint.
+        expect(controller.setLayerVisible("B.Cu", false)).to.equal(false);
+        expect(controller.setLayerVisible("No.Such", false)).to.equal(false);
+        expect(changes).to.have.length(1);
+    });
+
+    test("isolates one layer and ends the isolation", async () => {
+        const changes: FootprintLayerState[][] = [];
+        const { result } = await render({
+            onLayersChange: (layers) => changes.push(layers),
+        });
+        const controller = result.controller;
+
+        expect(controller.isolateLayer("F.Cu")).to.equal(true);
+        expect(isolated(controller.layers())).to.deep.equal(["F.Cu"]);
+        // The viewer toggles; the controller does not.
+        expect(controller.isolateLayer("F.Cu")).to.equal(true);
+        expect(isolated(controller.layers())).to.deep.equal(["F.Cu"]);
+        expect(controller.isolateLayer("F.CrtYd")).to.equal(true);
+        expect(isolated(controller.layers())).to.deep.equal(["F.CrtYd"]);
+        expect(controller.isolateLayer(null)).to.equal(true);
+        expect(isolated(controller.layers())).to.deep.equal([]);
+        expect(controller.isolateLayer("B.Cu")).to.equal(false);
+        expect(changes).to.have.length(4);
+    });
+
+    test("applies a layer preset", async () => {
+        const changes: FootprintLayerState[][] = [];
+        const { result } = await render({
+            onLayersChange: (layers) => changes.push(layers),
+        });
+        const controller = result.controller;
+
+        controller.isolateLayer("F.SilkS");
+        controller.applyLayerPreset("copper");
+        expect(visible(controller.layers())).to.deep.equal(["F.Cu"]);
+        expect(isolated(controller.layers())).to.deep.equal([]);
+
+        controller.applyLayerPreset("all");
+        expect(visible(controller.layers())).to.deep.equal(
+            names(controller.layers()),
+        );
+        expect(changes).to.have.length(3);
+    });
+
+    test("turns measure mode on and off", async () => {
+        const states: MeasureState[] = [];
+        const { result } = await render({
+            selectable: true,
+            onMeasure: (state) => states.push(state),
+        });
+        const controller = result.controller;
+
+        expect(controller.measureMode).to.equal(false);
+        expect(controller.escapeMeasure()).to.equal(false);
+        controller.setMeasureMode(true);
+        expect(controller.measureMode).to.equal(true);
+        expect(result.canvas.style.cursor).to.equal("crosshair");
+        expect(states.at(-1)?.phase).to.equal("idle");
+
+        controller.setMeasureMode(false);
+        expect(controller.measureMode).to.equal(false);
+        expect(result.canvas.style.cursor).to.not.equal("crosshair");
+    });
+
+    test("needs a selectable render to measure", async () => {
+        const { result } = await render();
+        result.controller.setMeasureMode(true);
+        expect(result.controller.measureMode).to.equal(false);
+    });
+
+    test("measures between two pad centres in millimetres", async () => {
+        const states: MeasureState[] = [];
+        const { result, viewer } = await render({
+            selectable: true,
+            onMeasure: (state) => states.push(state),
+        });
+        const [pad1, pad2] = viewer.board.footprints[0]!.pads;
+        result.controller.setMeasureMode(true);
+
+        click_pad(result.canvas, viewer, pad1!);
+        expect(states.at(-1)?.phase).to.equal("placing");
+        click_pad(result.canvas, viewer, pad2!);
+
+        const state = states.at(-1)!;
+        expect(state.phase).to.equal("done");
+        expect(state.measurement?.a.kind).to.equal("pad");
+        expect(state.measurement?.b.kind).to.equal("pad");
+        expect(state.measurement?.distance).to.be.closeTo(1.575, 1e-6);
+        expect(state.measurement?.dy).to.be.closeTo(0, 1e-6);
+    });
+
+    test("escape clears the points first, then leaves the mode", async () => {
+        const states: MeasureState[] = [];
+        const { result, viewer } = await render({
+            selectable: true,
+            onMeasure: (state) => states.push(state),
+        });
+        const controller = result.controller;
+        const [pad1, pad2] = viewer.board.footprints[0]!.pads;
+        controller.setMeasureMode(true);
+        click_pad(result.canvas, viewer, pad1!);
+        click_pad(result.canvas, viewer, pad2!);
+        expect(states.at(-1)?.phase).to.equal("done");
+
+        expect(controller.escapeMeasure()).to.equal(true);
+        expect(controller.measureMode).to.equal(true);
+        expect(states.at(-1)?.phase).to.equal("idle");
+
+        expect(controller.escapeMeasure()).to.equal(true);
+        expect(controller.measureMode).to.equal(false);
+
+        expect(controller.escapeMeasure()).to.equal(false);
+    });
+
+    test("a click in measure mode does not latch a pad probe", async () => {
+        const probes: ProbeEvent[] = [];
+        const { result, viewer } = await render({
+            selectable: true,
+            onProbe: (probe) => probes.push(probe),
+        });
+        const pad = viewer.board.footprints[0]!.pads[0]!;
+        result.controller.setMeasureMode(true);
+
+        click_pad(result.canvas, viewer, pad);
+        // A host that calls the viewer directly is held back too.
+        viewer.on_click(pad.at.position);
+        expect(
+            probes.filter(
+                (probe) =>
+                    probe.phase === "activate" || probe.phase === "clear",
+            ),
+        ).to.deep.equal([]);
+
+        result.controller.setMeasureMode(false);
+        click_pad(result.canvas, viewer, pad);
+        expect(probes.at(-1)).to.include({ phase: "activate", number: "1" });
+    });
+
+    test("dispose removes the measure tool", async () => {
+        const states: MeasureState[] = [];
+        const container = sized_container();
+        const canvas = container.firstElementChild as HTMLCanvasElement;
+        cleanup.push(() => container.remove());
+        const result = await renderFootprint(parseFootprint(FOOTPRINT), {
+            canvas,
+            selectable: true,
+            onMeasure: (state) => states.push(state),
+        });
+        const viewer = result.viewer as ViewerView;
+        const [pad1, pad2] = viewer.board.footprints[0]!.pads;
+        result.controller.setMeasureMode(true);
+        click_pad(canvas, viewer, pad1!);
+        click_pad(canvas, viewer, pad2!);
+        expect(container.querySelector(".pcb-measure-label")).to.not.equal(
+            null,
+        );
+
+        result.dispose();
+        expect(result.controller.measureMode).to.equal(false);
+        expect(canvas.style.cursor).to.not.equal("crosshair");
+        expect(container.querySelector(".pcb-measure-label")).to.equal(null);
+        const count = states.length;
+        click_pad(canvas, viewer, pad1!);
+        expect(states).to.have.length(count);
+        // A second dispose is harmless.
+        result.dispose();
     });
 });
