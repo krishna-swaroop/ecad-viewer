@@ -22,10 +22,38 @@ export class ParserWorker {
 
     parse_board(buf: ArrayBuffer): ParseResult {
         const content = new TextDecoder().decode(buf);
-        return {
-            pod: new BoardParser().parse(content),
+        const pod = new BoardParser().parse(content);
+        const result: ParseResult = {
+            pod,
             has_cjk: has_cjk(content),
         };
+        const buffers: ArrayBuffer[] = [];
+        const seen = new Set<ArrayBuffer>();
+        const collect_zones = (zones: any[] | undefined) => {
+            if (!zones) return;
+            for (const zone of zones) {
+                const fills = zone?.filled_polygons;
+                if (!fills) continue;
+                for (const fill of fills) {
+                    const c = fill?.coords;
+                    if (
+                        c instanceof Float64Array &&
+                        c.buffer instanceof ArrayBuffer &&
+                        !seen.has(c.buffer)
+                    ) {
+                        seen.add(c.buffer);
+                        buffers.push(c.buffer);
+                    }
+                }
+            }
+        };
+        collect_zones(pod.zones);
+        if (pod.footprints) {
+            for (const fp of pod.footprints) {
+                collect_zones(fp?.zones);
+            }
+        }
+        return buffers.length ? transfer(result, buffers) : result;
     }
 
     /**

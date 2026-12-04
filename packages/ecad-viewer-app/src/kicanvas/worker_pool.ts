@@ -15,44 +15,54 @@ export class WorkerPool {
     private idle: Comlink.Remote<ParserAPI>[] = [];
     private queue: (() => void)[] = [];
     private disposed = false;
+    private readonly maxWorkers: number;
 
-    /** Number of workers in the pool. */
+    /** Maximum number of workers in the pool. */
     get size(): number {
-        return this.workers.length;
+        return this.maxWorkers;
     }
 
     constructor(workerCount: number) {
-        for (let i = 0; i < workerCount; i++) {
-            const worker = new Worker(
-                new URL("./parser.worker.js", import.meta.url),
-                { type: "module" },
-            );
+        this.maxWorkers = Math.max(1, workerCount);
+    }
 
-            const wrapped = Comlink.wrap<ParserAPI>(worker);
-            this.workerHandles.push(worker);
-            this.workers.push(wrapped);
-            this.idle.push(wrapped);
-        }
+    private spawnWorker(): Comlink.Remote<ParserAPI> {
+        const worker = new Worker(
+            new URL("./parser.worker.js", import.meta.url),
+            { type: "module" },
+        );
+        const wrapped = Comlink.wrap<ParserAPI>(worker);
+        this.workerHandles.push(worker);
+        this.workers.push(wrapped);
+        return wrapped;
     }
 
     async run<T>(
         job: (worker: Comlink.Remote<ParserAPI>) => Promise<T>,
     ): Promise<T> {
         if (this.disposed) throw new Error("Parser worker pool is disposed");
-        if (this.idle.length === 0) {
-            await new Promise<void>((resolve) => {
-                this.queue.push(resolve);
-            });
+        let worker = this.idle.pop();
+        if (!worker) {
+            if (this.workers.length < this.maxWorkers) {
+                worker = this.spawnWorker();
+            } else {
+                await new Promise<void>((resolve) => {
+                    this.queue.push(resolve);
+                });
+                if (this.disposed)
+                    throw new Error("Parser worker pool is disposed");
+                worker = this.idle.pop()!;
+            }
         }
-        if (this.disposed) throw new Error("Parser worker pool is disposed");
 
-        const worker = this.idle.pop()!;
         try {
             return await job(worker);
         } finally {
-            this.idle.push(worker);
-            if (this.queue.length) {
-                this.queue.shift()!();
+            if (!this.disposed) {
+                this.idle.push(worker);
+                if (this.queue.length) {
+                    this.queue.shift()!();
+                }
             }
         }
     }

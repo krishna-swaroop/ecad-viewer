@@ -33,31 +33,37 @@ interface EarcutWasm {
 }
 
 let wasm: EarcutWasm | null = null;
+let wasm_ready: Promise<void> | null = null;
 
 /**
- * Kicked off at module load. Nothing waits on it: until it settles,
- * `triangulate` uses the JS path, so a board that somehow paints within the
- * few milliseconds this takes is slower but never wrong.
+ * Lazily kick off earcut wasm instantiation on first triangulation need
+ * instead of eagerly decoding & instantiating base64 wasm on every worker and
+ * on schematic-only loads.
  */
-const wasm_ready: Promise<void> = (async () => {
-    try {
-        wasm = (await init_earcut_wasm()) as EarcutWasm;
-    } catch (e) {
-        console.warn(
-            "[ecad-viewer] wasm triangulation unavailable, falling back to JS earcut",
-            e,
-        );
-        wasm = null;
+function ensure_wasm(): Promise<void> {
+    if (!wasm_ready) {
+        wasm_ready = (async () => {
+            try {
+                wasm = (await init_earcut_wasm()) as EarcutWasm;
+            } catch (e) {
+                console.warn(
+                    "[ecad-viewer] wasm triangulation unavailable, falling back to JS earcut",
+                    e,
+                );
+                wasm = null;
+            }
+        })();
     }
-})();
+    return wasm_ready;
+}
 
 /**
- * Resolves once the wasm module has either loaded or failed. Only tests need
- * this -- production code just calls `triangulate` and gets whichever
- * implementation is ready.
+ * Resolves once the wasm module has either loaded or failed. Only tests and
+ * worker triangulation jobs wait on this -- synchronous callers just call
+ * `triangulate` and get whichever implementation is ready.
  */
 export function triangulation_ready(): Promise<void> {
-    return wasm_ready;
+    return ensure_wasm();
 }
 
 /** Which implementation `triangulate` would use right now. */
@@ -99,7 +105,16 @@ const STRIP_AREA_TOLERANCE = 1e-4;
  * upload as a triangle list.
  */
 export function triangulate(points: Vec2[]): Float32Array {
-    const n = points.length;
+    let n = points.length;
+
+    // Strip a closing duplicate vertex (KiCad polygons/rects sometimes repeat p0).
+    if (
+        n > 3 &&
+        points[0]!.x === points[n - 1]!.x &&
+        points[0]!.y === points[n - 1]!.y
+    ) {
+        n--;
+    }
 
     // A triangle is already a triangle. Handled before either backend so the
     // degenerate case never crosses the wasm boundary.
@@ -114,6 +129,40 @@ export function triangulate(points: Vec2[]): Float32Array {
         ]);
     }
 
+    // Convex quad fast path (covers ~21k rectangular pads/silk rects without
+    // Float64Array flattening or earcut overhead). Check all 4 cross products
+    // share the same sign; fall through to earcut for concave quads.
+    if (n === 4) {
+        const p0 = points[0]!;
+        const p1 = points[1]!;
+        const p2 = points[2]!;
+        const p3 = points[3]!;
+        const c0 = (p1.x - p0.x) * (p2.y - p1.y) - (p1.y - p0.y) * (p2.x - p1.x);
+        const c1 = (p2.x - p1.x) * (p3.y - p2.y) - (p2.y - p1.y) * (p3.x - p2.x);
+        const c2 = (p3.x - p2.x) * (p0.y - p3.y) - (p3.y - p2.y) * (p0.x - p3.x);
+        const c3 = (p0.x - p3.x) * (p1.y - p0.y) - (p0.y - p3.y) * (p1.x - p0.x);
+        if (
+            (c0 >= 0 && c1 >= 0 && c2 >= 0 && c3 >= 0) ||
+            (c0 <= 0 && c1 <= 0 && c2 <= 0 && c3 <= 0)
+        ) {
+            return new Float32Array([
+                p0.x,
+                p0.y,
+                p1.x,
+                p1.y,
+                p2.x,
+                p2.y,
+                p0.x,
+                p0.y,
+                p2.x,
+                p2.y,
+                p3.x,
+                p3.y,
+            ]);
+        }
+    }
+
+    void ensure_wasm();
     return triangulate_flat(flatten(points));
 }
 
@@ -155,6 +204,7 @@ export function triangulate_with_holes(
  * fills off the main thread.
  */
 export function triangulate_flat(ring: Float64Array): Float32Array {
+    if (!wasm) void ensure_wasm();
     const coords = drop_repeats(ring);
     if (coords.length < 6) return new Float32Array(0);
     if (coords.length / 2 >= STRIP_MIN_POINTS) {

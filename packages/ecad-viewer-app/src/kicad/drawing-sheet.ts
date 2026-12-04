@@ -52,8 +52,13 @@ export class DrawingSheet {
         }
     }
 
+    static #default_parsed?: DS.I_DrawingSheet;
+
     static default() {
-        return new DrawingSheet(parse_drawing_sheet(default_sheet));
+        if (!DrawingSheet.#default_parsed) {
+            DrawingSheet.#default_parsed = parse_drawing_sheet(default_sheet);
+        }
+        return new DrawingSheet(DrawingSheet.#default_parsed);
     }
 
     *items() {

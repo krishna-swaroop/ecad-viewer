@@ -132,12 +132,26 @@ type PerfAccum = {
 // (new + old, sch + pcb). Giving every Project its own pool spawns
 // N × workerCount workers that oversubscribe the CPU and make every parse
 // several times slower under contention.
+function max_worker_count_for_device(): number {
+    const cores = navigator.hardwareConcurrency ?? 4;
+    // Cap worker count on 4-8 GB laptops so multiple V8 worker isolates don't
+    // spike RAM during parallel parsing.
+    const memGb = (navigator as { deviceMemory?: number }).deviceMemory;
+    const ramCap =
+        typeof memGb === "number"
+            ? memGb <= 4
+                ? 2
+                : memGb <= 8
+                  ? 3
+                  : 4
+            : 4;
+    return Math.max(1, Math.min(cores, ramCap));
+}
+
 let _shared_pool: WorkerPool | undefined;
 function get_shared_pool(): WorkerPool {
     if (!_shared_pool) {
-        _shared_pool = new WorkerPool(
-            Math.min(navigator.hardwareConcurrency ?? 4, 6),
-        );
+        _shared_pool = new WorkerPool(max_worker_count_for_device());
     }
     return _shared_pool;
 }
@@ -254,7 +268,15 @@ export class Project extends EventTarget implements IDisposable {
     _project_name?: string;
     active_sch_file_name?: string;
     _found_cjk = false;
+    _bom_dirty = false;
+    _bom_has_root_sch = false;
     #perf_accum: PerfAccum | null = null;
+
+    #ensure_bom() {
+        if (!this._bom_dirty) return;
+        this._bom_dirty = false;
+        this._recompute_bom(this._bom_has_root_sch);
+    }
 
     find_labels_by_name(name: string) {
         return this._label_name_refs.get(name);
@@ -265,6 +287,7 @@ export class Project extends EventTarget implements IDisposable {
     }
 
     find_designator(d: string) {
+        this.#ensure_bom();
         return this._designator_refs.get(d);
     }
 
@@ -272,6 +295,7 @@ export class Project extends EventTarget implements IDisposable {
         d: string,
         pin_num: string,
     ): DesignatorRef | undefined {
+        this.#ensure_bom();
         const refs = this._designator_refs.get(d);
         if (!refs || refs.length === 0) {
             return undefined;
@@ -305,6 +329,7 @@ export class Project extends EventTarget implements IDisposable {
     }
 
     get bom_items() {
+        this.#ensure_bom();
         return this._bom_items;
     }
 
@@ -335,10 +360,20 @@ export class Project extends EventTarget implements IDisposable {
 
     /** Bumped whenever the netclass assignments change; keys cached scenes. */
     netclass_revision = 0;
+    #netclass_fingerprint = "";
 
-    set_schematic_netclasses(entries: readonly SchematicNetclassMembers[]) {
+    set_schematic_netclasses(
+        entries: readonly SchematicNetclassMembers[],
+    ): boolean {
+        const fingerprint =
+            entries.length === 0 ? "" : JSON.stringify(entries);
+        if (fingerprint === this.#netclass_fingerprint) {
+            return false;
+        }
+        this.#netclass_fingerprint = fingerprint;
         this.schematic_netclasses = new NetclassAssignments(entries);
         this.netclass_revision++;
+        return true;
     }
 
     #netclass_table?: { settings: ProjectSettings; table: NetclassTable };
@@ -397,6 +432,10 @@ export class Project extends EventTarget implements IDisposable {
         this._pcb = [];
         this._sch = [];
         this._bom_items = [];
+        this._bom_dirty = false;
+        this._bom_has_root_sch = false;
+        this.#netclass_fingerprint = "";
+        this.schematic_netclasses = new NetclassAssignments();
         this._drawing_sheet_sources = new Map();
         this._project_name = undefined;
         this._root_schematic_page = undefined;
@@ -423,6 +462,7 @@ export class Project extends EventTarget implements IDisposable {
         this._pcb = [...source._pcb];
         this._sch = [...source._sch];
         this._ov_3d_url = source._ov_3d_url;
+        source.#ensure_bom();
         this._bom_items = [...source._bom_items];
         this._label_name_refs = new Map(source._label_name_refs);
         this._net_item_refs = new Map(source._net_item_refs);
@@ -501,7 +541,7 @@ export class Project extends EventTarget implements IDisposable {
             (b) => b.filename === root_sch_file_name,
         );
         if (root_sch_blob) {
-            await this._load_blob(root_sch_blob);
+            promises.push(this._load_blob(root_sch_blob));
         }
 
         for (const blob of sources.blobs) {
@@ -526,6 +566,17 @@ export class Project extends EventTarget implements IDisposable {
 
         await Promise.all(promises);
 
+        // Keep root schematic first in `_sch` even though all blobs parse in parallel.
+        if (root_sch_file_name && this._sch.length > 1) {
+            const rootIdx = this._sch.findIndex(
+                (s) => s.filename === root_sch_file_name,
+            );
+            if (rootIdx > 0) {
+                const [rootDoc] = this._sch.splice(rootIdx, 1);
+                this._sch.unshift(rootDoc!);
+            }
+        }
+
         if (this._found_cjk) {
             await Project.import_cjk_glyphs();
         }
@@ -535,7 +586,8 @@ export class Project extends EventTarget implements IDisposable {
         if (this.has_schematics)
             has_root_sch = this._determine_schematic_hierarchy();
 
-        this._recompute_bom(has_root_sch);
+        this._bom_dirty = true;
+        this._bom_has_root_sch = has_root_sch;
 
         this.loaded.open();
 
@@ -624,7 +676,8 @@ export class Project extends EventTarget implements IDisposable {
         const normalized = normalize_variant_name(name);
         if (normalized === this.active_variant) return false;
         this.active_variant = normalized;
-        this._recompute_bom(!!this._root_schematic_page);
+        this._bom_dirty = true;
+        this._bom_has_root_sch = !!this._root_schematic_page;
         this.on_loaded();
         return true;
     }

@@ -1584,9 +1584,13 @@ export class FilledPolygon extends Poly {
         data: B.I_Poly,
         parent?: Footprint | Pad | Dimension | KicadPCB,
     ) {
-        const packed = !!data.pts && !data.pts.some((pt) => "mid" in pt);
-        super(packed ? { ...data, pts: [] } : data, parent);
-        if (packed) {
+        const has_coords = data.coords instanceof Float64Array;
+        const packed =
+            !has_coords && !!data.pts && !data.pts.some((pt) => "mid" in pt);
+        super(has_coords || packed ? { ...data, pts: [] } : data, parent);
+        if (has_coords) {
+            this.#coords = data.coords;
+        } else if (packed) {
             const coords = new Float64Array(data.pts.length * 2);
             for (let i = 0; i < data.pts.length; i++) {
                 const pt = data.pts[i] as { x: number; y: number };

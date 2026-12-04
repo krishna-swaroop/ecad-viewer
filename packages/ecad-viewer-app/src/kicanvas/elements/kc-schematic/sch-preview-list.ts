@@ -67,6 +67,9 @@ export class SchPreviewListElement extends KCUIElement {
     #viewers: SchPreviewElement[] = [];
     #sch_viewer: SchematicViewer;
 
+    #populated = false;
+    #hidden_observer?: MutationObserver;
+
     override connectedCallback() {
         (async () => {
             this.#project = await this.requestContext("project");
@@ -74,8 +77,30 @@ export class SchPreviewListElement extends KCUIElement {
             this.#sch_viewer =
                 await this.requestLazyContext<SchematicViewer>("viewer");
             await this.#sch_viewer.loaded;
+            if (this.hidden) {
+                this.#hidden_observer = new MutationObserver(() => {
+                    if (!this.hidden && !this.#populated) {
+                        this.#hidden_observer?.disconnect();
+                        this.#hidden_observer = undefined;
+                        this.#populated = true;
+                        super.connectedCallback();
+                    }
+                });
+                this.#hidden_observer.observe(this, {
+                    attributes: true,
+                    attributeFilter: ["hidden"],
+                });
+                return;
+            }
+            this.#populated = true;
             super.connectedCallback();
         })();
+    }
+
+    override disconnectedCallback() {
+        this.#hidden_observer?.disconnect();
+        this.#hidden_observer = undefined;
+        super.disconnectedCallback();
     }
 
     override initialContentCallback() {

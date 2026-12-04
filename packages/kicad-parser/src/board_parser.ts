@@ -5,7 +5,15 @@
 */
 
 import * as B from "./proto/board";
-import { P, type Parseable, T, parse_expr } from "./sexpr";
+import {
+    P,
+    type Parseable,
+    T,
+    type CompiledSchema,
+    compile_schema,
+    parse_expr,
+    parse_with,
+} from "./sexpr";
 import {
     parseAt,
     parseEffects,
@@ -13,7 +21,13 @@ import {
     parseStroke,
     parseTitleBlock,
 } from "./common";
-import { listify, type List } from "./tokenizer";
+import {
+    listify,
+    listify_range,
+    release_pts_scratch,
+    scan_sexpr_children,
+    type List,
+} from "./tokenizer";
 import { ecadPerfLog, isEcadPerfLogEnabled } from "./perf_log";
 
 function parseLayer(expr: Parseable): B.I_Layer {
@@ -113,15 +127,19 @@ function parseSetup(expr: Parseable): B.I_Setup {
     ) as unknown as B.I_Setup;
 }
 
+const NET_REF_SCHEMA = compile_schema(
+    P.start("net"),
+    P.positional("number_or_name", T.any),
+    P.positional("name", T.string),
+);
+
 function parseNet(expr: Parseable): B.I_Net {
     // Classic: (net 5 "GND"). KiCad 9+/10 often omit the top-level nets
     // table entirely and only emit name-form refs elsewhere.
-    const parsed = parse_expr(
-        expr,
-        P.start("net"),
-        P.positional("number_or_name", T.any),
-        P.positional("name", T.string),
-    ) as { number_or_name?: number | string; name?: string };
+    const parsed = parse_with(expr, NET_REF_SCHEMA) as {
+        number_or_name?: number | string;
+        name?: string;
+    };
     if (typeof parsed.number_or_name === "number") {
         return {
             number: parsed.number_or_name,
@@ -135,38 +153,31 @@ function parseNet(expr: Parseable): B.I_Net {
 }
 
 function parseNetReference(expr: Parseable): B.I_Net {
-    // Classic pad/zone ref: (net 5 "GND"). KiCad 10: (net "GND").
-    const parsed = parse_expr(
-        expr,
-        P.start("net"),
-        P.positional("number_or_name", T.any),
-        P.positional("name", T.string),
-    ) as { number_or_name?: number | string; name?: string };
-    if (typeof parsed.number_or_name === "number") {
-        return {
-            number: parsed.number_or_name,
-            name: parsed.name ?? "",
-        };
+    return parseNet(expr);
+}
+
+const LINE_SCHEMAS = new Map<string, CompiledSchema>();
+function getLineSchema(start: string): CompiledSchema {
+    let s = LINE_SCHEMAS.get(start);
+    if (!s) {
+        s = compile_schema(
+            P.start(start),
+            P.pair("layer", T.string),
+            P.pair("tstamp", T.string),
+            P.pair("uuid", T.string),
+            P.atom("locked"),
+            P.vec2("start"),
+            P.vec2("end"),
+            P.pair("width", T.number),
+            P.item("stroke", parseStroke),
+        );
+        LINE_SCHEMAS.set(start, s);
     }
-    if (typeof parsed.number_or_name === "string") {
-        return { number: 0, name: parsed.number_or_name };
-    }
-    return { number: 0, name: parsed.name ?? "" };
+    return s;
 }
 
 function parseLine(expr: Parseable, start: string): B.I_Line {
-    return parse_expr(
-        expr,
-        P.start(start),
-        P.pair("layer", T.string),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-        P.atom("locked"),
-        P.vec2("start"),
-        P.vec2("end"),
-        P.pair("width", T.number),
-        P.item("stroke", parseStroke),
-    ) as unknown as B.I_Line;
+    return parse_with(expr, getLineSchema(start)) as unknown as B.I_Line;
 }
 
 function parse_gr_Line(expr: Parseable) {
@@ -177,20 +188,29 @@ function parse_fp_Line(expr: Parseable) {
     return parseLine(expr, "fp_line");
 }
 
+const CIRCLE_SCHEMAS = new Map<string, CompiledSchema>();
+function getCircleSchema(start: string): CompiledSchema {
+    let s = CIRCLE_SCHEMAS.get(start);
+    if (!s) {
+        s = compile_schema(
+            P.start(start),
+            P.pair("layer", T.string),
+            P.pair("tstamp", T.string),
+            P.pair("uuid", T.string),
+            P.atom("locked"),
+            P.vec2("center"),
+            P.vec2("end"),
+            P.pair("width", T.number),
+            P.pair("fill", T.string),
+            P.item("stroke", parseStroke),
+        );
+        CIRCLE_SCHEMAS.set(start, s);
+    }
+    return s;
+}
+
 function parseCircle(expr: Parseable, start: string): B.I_Circle {
-    return parse_expr(
-        expr,
-        P.start(start),
-        P.pair("layer", T.string),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-        P.atom("locked"),
-        P.vec2("center"),
-        P.vec2("end"),
-        P.pair("width", T.number),
-        P.pair("fill", T.string),
-        P.item("stroke", parseStroke),
-    ) as unknown as B.I_Circle;
+    return parse_with(expr, getCircleSchema(start)) as unknown as B.I_Circle;
 }
 
 function parse_gr_Circle(expr: Parseable) {
@@ -200,21 +220,30 @@ function parse_fp_Circle(expr: Parseable): B.I_Circle {
     return parseCircle(expr, "fp_circle");
 }
 
+const ARC_SCHEMAS = new Map<string, CompiledSchema>();
+function getArcSchema(start: string): CompiledSchema {
+    let s = ARC_SCHEMAS.get(start);
+    if (!s) {
+        s = compile_schema(
+            P.start(start),
+            P.pair("layer", T.string),
+            P.pair("tstamp", T.string),
+            P.pair("uuid", T.string),
+            P.atom("locked"),
+            P.vec2("start"),
+            P.vec2("mid"),
+            P.vec2("end"),
+            P.pair("angle", T.number),
+            P.pair("width", T.number),
+            P.item("stroke", parseStroke),
+        );
+        ARC_SCHEMAS.set(start, s);
+    }
+    return s;
+}
+
 function parseArc(expr: Parseable, start: string): B.I_Arc {
-    return parse_expr(
-        expr,
-        P.start(start), // Also fp_arc
-        P.pair("layer", T.string),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-        P.atom("locked"),
-        P.vec2("start"),
-        P.vec2("mid"),
-        P.vec2("end"),
-        P.pair("angle", T.number),
-        P.pair("width", T.number),
-        P.item("stroke", parseStroke),
-    ) as unknown as B.I_Arc;
+    return parse_with(expr, getArcSchema(start)) as unknown as B.I_Arc;
 }
 
 function parse_gr_Arc(expr: Parseable) {
@@ -229,28 +258,54 @@ function parse_poly_Arc(expr: Parseable) {
     return parseArc(expr, "arc");
 }
 
+function unpackCoordsToVec2(coords: Float64Array): { x: number; y: number }[] {
+    const n = coords.length >> 1;
+    const out = new Array<{ x: number; y: number }>(n);
+    for (let i = 0; i < n; i++) {
+        out[i] = { x: coords[i * 2]!, y: coords[i * 2 + 1]! };
+    }
+    return out;
+}
+
+const POLY_PTS_SCHEMA = compile_schema(
+    P.start("pts"),
+    P.collection("items", "xy", T.vec2),
+    P.collection("items", "arc", T.item(parse_poly_Arc)),
+);
+
+const POLY_SCHEMAS = new Map<string, CompiledSchema>();
+function getPolySchema(start: string): CompiledSchema {
+    let s = POLY_SCHEMAS.get(start);
+    if (!s) {
+        s = compile_schema(
+            P.start(start),
+            P.pair("layer", T.string),
+            P.pair("tstamp", T.string),
+            P.pair("uuid", T.string),
+            P.atom("locked"),
+            P.expr("pts", (obj, name, expr) => {
+                if (
+                    Array.isArray(expr) &&
+                    expr.length === 2 &&
+                    (expr[1] as unknown) instanceof Float64Array
+                ) {
+                    return unpackCoordsToVec2(expr[1] as unknown as Float64Array);
+                }
+                const parsed = parse_with(expr as List, POLY_PTS_SCHEMA);
+                return (parsed as { items: any[] })?.["items"];
+            }),
+            P.pair("width", T.number),
+            P.pair("fill", T.string),
+            P.atom("island"),
+            P.item("stroke", parseStroke),
+        );
+        POLY_SCHEMAS.set(start, s);
+    }
+    return s;
+}
+
 function parsePoly(expr: Parseable, start: string): B.I_Poly {
-    return parse_expr(
-        expr,
-        P.start(start),
-        P.pair("layer", T.string),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-        P.atom("locked"),
-        P.expr("pts", (obj, name, expr) => {
-            const parsed = parse_expr(
-                expr as List,
-                P.start("pts"),
-                P.collection("items", "xy", T.vec2),
-                P.collection("items", "arc", T.item(parse_poly_Arc)),
-            );
-            return (parsed as { items: any[] })?.["items"];
-        }),
-        P.pair("width", T.number),
-        P.pair("fill", T.string),
-        P.atom("island"),
-        P.item("stroke", parseStroke),
-    ) as unknown as B.I_Poly;
+    return parse_with(expr, getPolySchema(start)) as unknown as B.I_Poly;
 }
 
 function parse_gr_poly(expr: Parseable) {
@@ -269,7 +324,16 @@ function parseCurve(expr: Parseable, start: string): B.I_Curve {
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
         P.atom("locked"),
-        P.list("pts", T.vec2),
+        P.expr("pts", (_obj, _name, e) => {
+            if (
+                Array.isArray(e) &&
+                e.length === 2 &&
+                (e[1] as unknown) instanceof Float64Array
+            ) {
+                return unpackCoordsToVec2(e[1] as unknown as Float64Array);
+            }
+            return (e as List[]).slice(1).map((n) => T.vec2(_obj, _name, n));
+        }),
         P.pair("width", T.number),
         P.item("stroke", parseStroke),
     ) as unknown as B.I_Curve;
@@ -288,24 +352,84 @@ function parse_polygon(expr: Parseable) {
     return parsePoly(expr, "polygon");
 }
 
-function parse_filled_polygon(expr: Parseable) {
-    return parsePoly(expr, "filled_polygon");
+const FILLED_POLYGON_SCHEMA = compile_schema(
+    P.start("filled_polygon"),
+    P.pair("layer", T.string),
+    P.pair("tstamp", T.string),
+    P.pair("uuid", T.string),
+    P.atom("locked"),
+    P.expr("pts", (obj, _name, ptsExpr) => {
+        if (Array.isArray(ptsExpr) && ptsExpr[0] === "pts") {
+            if (
+                ptsExpr.length === 2 &&
+                (ptsExpr[1] as unknown) instanceof Float64Array
+            ) {
+                obj["coords"] = ptsExpr[1];
+                return [];
+            }
+            let xyCount = 0;
+            let hasArc = false;
+            for (let i = 1; i < ptsExpr.length; i++) {
+                const el = ptsExpr[i];
+                if (Array.isArray(el)) {
+                    if (el[0] === "xy") {
+                        xyCount++;
+                    } else if (el[0] === "arc") {
+                        hasArc = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasArc) {
+                const coords = new Float64Array(xyCount * 2);
+                let idx = 0;
+                for (let i = 1; i < ptsExpr.length; i++) {
+                    const el = ptsExpr[i];
+                    if (Array.isArray(el) && el[0] === "xy") {
+                        coords[idx++] = (el[1] as number) || 0;
+                        coords[idx++] = (el[2] as number) || 0;
+                    }
+                }
+                obj["coords"] = coords;
+                return [];
+            }
+        }
+        const parsed = parse_with(ptsExpr as List, POLY_PTS_SCHEMA);
+        return (parsed as { items: any[] })?.["items"];
+    }),
+    P.pair("width", T.number),
+    P.pair("fill", T.string),
+    P.atom("island"),
+    P.item("stroke", parseStroke),
+);
+
+function parse_filled_polygon(expr: Parseable): B.I_Poly {
+    return parse_with(expr, FILLED_POLYGON_SCHEMA) as unknown as B.I_Poly;
+}
+
+const RECT_SCHEMAS = new Map<string, CompiledSchema>();
+function getRectSchema(start: string): CompiledSchema {
+    let s = RECT_SCHEMAS.get(start);
+    if (!s) {
+        s = compile_schema(
+            P.start(start),
+            P.pair("layer", T.string),
+            P.pair("tstamp", T.string),
+            P.pair("uuid", T.string),
+            P.atom("locked"),
+            P.vec2("start"),
+            P.vec2("end"),
+            P.pair("width", T.number),
+            P.pair("fill", T.string),
+            P.item("stroke", parseStroke),
+        );
+        RECT_SCHEMAS.set(start, s);
+    }
+    return s;
 }
 
 function parseRect(expr: Parseable, start: string): B.I_Rect {
-    return parse_expr(
-        expr,
-        P.start(start),
-        P.pair("layer", T.string),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-        P.atom("locked"),
-        P.vec2("start"),
-        P.vec2("end"),
-        P.pair("width", T.number),
-        P.pair("fill", T.string),
-        P.item("stroke", parseStroke),
-    ) as unknown as B.I_Rect;
+    return parse_with(expr, getRectSchema(start)) as unknown as B.I_Rect;
 }
 
 function parse_gr_Rect(expr: Parseable) {
@@ -327,51 +451,53 @@ function parseTextRenderCache(expr: Parseable): B.I_TextRenderCache {
     ) as unknown as B.I_TextRenderCache;
 }
 
+const FP_TEXT_SCHEMA = compile_schema(
+    P.start("fp_text"),
+    P.atom("locked"),
+    P.positional("type", T.string), // reference, value, user
+    P.positional("text", T.string),
+    P.item("at", parseAt),
+    P.atom("hide"),
+    P.atom("unlocked"),
+    P.pair("uuid", T.string),
+    P.object(
+        "layer",
+        {},
+        P.start("layer"),
+        P.positional("name", T.string),
+        P.atom("knockout"),
+    ),
+    P.pair("tstamp", T.string),
+    P.item("effects", parseEffects),
+    P.item("render_cache", parseTextRenderCache),
+);
+
 function parseFpText(expr: Parseable): B.I_FpText {
-    return parse_expr(
-        expr,
-        P.start("fp_text"),
-        P.atom("locked"),
-        P.positional("type", T.string), // reference, value, user
-        P.positional("text", T.string),
-        P.item("at", parseAt),
-        P.atom("hide"),
-        P.atom("unlocked"),
-        P.pair("uuid", T.string),
-        P.object(
-            "layer",
-            {},
-            P.start("layer"),
-            P.positional("name", T.string),
-            P.atom("knockout"),
-        ),
-        P.pair("tstamp", T.string),
-        P.item("effects", parseEffects),
-        P.item("render_cache", parseTextRenderCache),
-    ) as unknown as B.I_FpText;
+    return parse_with(expr, FP_TEXT_SCHEMA) as unknown as B.I_FpText;
 }
 
+const GR_TEXT_SCHEMA = compile_schema(
+    P.start("gr_text"),
+    P.positional("text", T.string),
+    P.item("at", parseAt),
+    P.object(
+        "layer",
+        {},
+        P.start("layer"),
+        P.positional("name", T.string),
+        P.atom("knockout"),
+    ),
+    P.atom("unlocked"),
+    P.atom("hide"),
+    P.atom("locked"),
+    P.item("effects", parseEffects),
+    P.pair("tstamp", T.string),
+    P.pair("uuid", T.string),
+    P.item("render_cache", parseTextRenderCache),
+);
+
 function parseGrText(expr: Parseable): B.I_GrText {
-    return parse_expr(
-        expr,
-        P.start("gr_text"),
-        P.positional("text", T.string),
-        P.item("at", parseAt),
-        P.object(
-            "layer",
-            {},
-            P.start("layer"),
-            P.positional("name", T.string),
-            P.atom("knockout"),
-        ),
-        P.atom("unlocked"),
-        P.atom("hide"),
-        P.atom("locked"),
-        P.item("effects", parseEffects),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-        P.item("render_cache", parseTextRenderCache),
-    ) as unknown as B.I_GrText;
+    return parse_with(expr, GR_TEXT_SCHEMA) as unknown as B.I_GrText;
 }
 
 function parseDimension(expr: Parseable): B.I_Dimension {
@@ -384,6 +510,13 @@ function parseDimension(expr: Parseable): B.I_Dimension {
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
         P.collection("pts", "pts", (obj, name, e) => {
+            if (
+                Array.isArray(e) &&
+                e.length === 2 &&
+                (e[1] as unknown) instanceof Float64Array
+            ) {
+                return unpackCoordsToVec2(e[1] as unknown as Float64Array);
+            }
             return parse_expr(e as any, P.collection("points", "xy", T.vec2))[
                 "points"
             ];
@@ -419,206 +552,250 @@ function parseDimension(expr: Parseable): B.I_Dimension {
     ) as unknown as B.I_Dimension;
 }
 
+const PAD_PRIMITIVES_SCHEMA = compile_schema(
+    P.start("primitives"),
+    P.collection("items", "gr_line", T.item(parse_gr_Line)),
+    P.collection("items", "gr_circle", T.item(parse_gr_Circle)),
+    P.collection("items", "gr_arc", T.item(parse_gr_Arc)),
+    P.collection("items", "gr_rect", T.item(parse_gr_Rect)),
+    P.collection("items", "gr_poly", T.item(parse_gr_poly)),
+);
+
+const PAD_SCHEMA = compile_schema(
+    P.start("pad"),
+    P.positional("number", T.string),
+    P.positional("type", T.string),
+    P.positional("shape", T.string),
+    P.atom("locked"),
+    P.item("at", parseAt),
+    P.vec2("size"),
+    P.vec2("rect_delta"),
+    P.list("layers", T.string),
+    P.pair("remove_unused_layers", T.boolean),
+    P.pair("keep_end_layers", T.boolean),
+    P.pair("roundrect_rratio", T.number),
+    P.pair("chamfer_ratio", T.number),
+    P.object(
+        "chamfer",
+        {},
+        P.start("chamfer"),
+        P.atom("top_left"),
+        P.atom("top_right"),
+        P.atom("bottom_right"),
+        P.atom("bottom_left"),
+    ),
+    P.pair("pinfunction", T.string),
+    P.pair("pintype", T.string),
+    P.pair("die_length", T.number),
+    P.pair("solder_mask_margin", T.number),
+    P.pair("solder_paste_margin", T.number),
+    P.pair("solder_paste_margin_ratio", T.number),
+    P.pair("clearance", T.number),
+    P.pair("thermal_width", T.number),
+    P.pair("thermal_gap", T.number),
+    P.pair("thermal_bridge_angle", T.number),
+    P.pair("zone_connect", T.number),
+    P.object(
+        "drill",
+        {},
+        P.start("drill"),
+        P.atom("oval"),
+        P.positional("diameter", T.number),
+        P.positional("width", T.number),
+        P.vec2("offset"),
+    ),
+    P.item("net", parseNetReference),
+    P.object(
+        "options",
+        {},
+        P.start("options"),
+        P.pair("clearance", T.string),
+        P.pair("anchor", T.string),
+    ),
+    P.expr("primitives", (_obj, _name, expr) => {
+        const parsed = parse_with(expr as List, PAD_PRIMITIVES_SCHEMA);
+        return (parsed as { items: any[] })?.["items"];
+    }),
+    P.pair("tstamp", T.string),
+    P.pair("uuid", T.string),
+);
+
 function parsePad(expr: Parseable): B.I_Pad {
-    return parse_expr(
-        expr,
-        P.start("pad"),
-        P.positional("number", T.string),
-        P.positional("type", T.string),
-        P.positional("shape", T.string),
-        P.atom("locked"),
-        P.item("at", parseAt),
-        P.vec2("size"),
-        P.vec2("rect_delta"),
-        P.list("layers", T.string),
-        P.pair("remove_unused_layers", T.boolean),
-        P.pair("keep_end_layers", T.boolean),
-        P.pair("roundrect_rratio", T.number),
-        P.pair("chamfer_ratio", T.number),
-        P.object(
-            "chamfer",
-            {},
-            P.start("chamfer"),
-            P.atom("top_left"),
-            P.atom("top_right"),
-            P.atom("bottom_right"),
-            P.atom("bottom_left"),
-        ),
-        P.pair("pinfunction", T.string),
-        P.pair("pintype", T.string),
-        P.pair("die_length", T.number),
-        P.pair("solder_mask_margin", T.number),
-        P.pair("solder_paste_margin", T.number),
-        P.pair("solder_paste_margin_ratio", T.number),
-        P.pair("clearance", T.number),
-        P.pair("thermal_width", T.number),
-        P.pair("thermal_gap", T.number),
-        P.pair("thermal_bridge_angle", T.number),
-        P.pair("zone_connect", T.number),
-        P.object(
-            "drill",
-            {},
-            P.start("drill"),
-            P.atom("oval"),
-            P.positional("diameter", T.number),
-            P.positional("width", T.number),
-            P.vec2("offset"),
-        ),
-        P.item("net", parseNetReference),
-        P.object(
-            "options",
-            {},
-            P.start("options"),
-            P.pair("clearance", T.string),
-            P.pair("anchor", T.string),
-        ),
-        P.expr("primitives", (obj, name, expr) => {
-            const parsed = parse_expr(
-                expr as List,
-                P.start("primitives"),
-                P.collection("items", "gr_line", T.item(parse_gr_Line)),
-                P.collection("items", "gr_circle", T.item(parse_gr_Circle)),
-                P.collection("items", "gr_arc", T.item(parse_gr_Arc)),
-                P.collection("items", "gr_rect", T.item(parse_gr_Rect)),
-                P.collection("items", "gr_poly", T.item(parse_gr_poly)),
-            );
-            return (parsed as { items: any[] })?.["items"];
-        }),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_Pad;
+    return parse_with(expr, PAD_SCHEMA) as unknown as B.I_Pad;
 }
+
+const MODEL_SCHEMA = compile_schema(
+    P.start("model"),
+    P.positional("filename", T.string),
+    P.object(
+        "offset",
+        {},
+        P.start("offset"),
+        P.collection("xyz", "xyz", T.number),
+    ),
+    P.object(
+        "scale",
+        {},
+        P.start("scale"),
+        P.collection("xyz", "xyz", T.number),
+    ),
+    P.object(
+        "rotate",
+        {},
+        P.start("rotate"),
+        P.collection("xyz", "xyz", T.number),
+    ),
+    P.atom("hide"),
+    P.pair("opacity", T.number),
+);
 
 function parseModel(expr: Parseable): B.I_Model {
-    return parse_expr(
-        expr,
-        P.start("model"),
-        P.positional("filename", T.string),
-        P.object(
-            "offset",
-            {},
-            P.start("offset"),
-            P.collection("xyz", "xyz", T.number),
-        ),
-        P.object(
-            "scale",
-            {},
-            P.start("scale"),
-            P.collection("xyz", "xyz", T.number),
-        ),
-        P.object(
-            "rotate",
-            {},
-            P.start("rotate"),
-            P.collection("xyz", "xyz", T.number),
-        ),
-        P.atom("hide"),
-        P.pair("opacity", T.number),
-    ) as unknown as B.I_Model;
+    return parse_with(expr, MODEL_SCHEMA) as unknown as B.I_Model;
 }
 
-function parsePropertyKicad8(expr: Parseable): B.I_Property_Kicad_8 {
-    return parse_expr(
-        expr,
-        P.start("property"),
+const PROPERTY_KICAD8_SCHEMA = compile_schema(
+    P.start("property"),
+    P.positional("name", T.string),
+    P.positional("value", T.string),
+    P.item("at", parseAt),
+    P.atom("unlocked"),
+    P.object(
+        "layer",
+        {},
+        P.start("layer"),
         P.positional("name", T.string),
-        P.positional("value", T.string),
-        P.item("at", parseAt),
-        P.atom("unlocked"),
-        P.object(
-            "layer",
-            {},
-            P.start("layer"),
-            P.positional("name", T.string),
-            P.atom("knockout"),
-        ),
-        P.atom("hide"),
-        P.pair("uuid", T.string),
-        P.item("effects", parseEffects),
-        P.item("render_cache", parseTextRenderCache),
+        P.atom("knockout"),
+    ),
+    P.atom("hide"),
+    P.pair("uuid", T.string),
+    P.item("effects", parseEffects),
+    P.item("render_cache", parseTextRenderCache),
+);
+
+function parsePropertyKicad8(expr: Parseable): B.I_Property_Kicad_8 {
+    return parse_with(
+        expr,
+        PROPERTY_KICAD8_SCHEMA,
     ) as unknown as B.I_Property_Kicad_8;
 }
 
-function parseZoneFill(expr: Parseable): B.I_ZoneFill {
-    return parse_expr(
-        expr,
-        P.start("fill"),
-        P.positional("fill", T.boolean),
-        P.pair("mode", T.string),
-        P.pair("thermal_gap", T.number),
-        P.pair("thermal_bridge_width", T.number),
-        P.object(
-            "smoothing",
-            {},
-            P.start("smoothing"),
-            P.positional("style", T.string),
-            P.pair("radius", T.number),
-        ),
+const ZONE_FILL_SCHEMA = compile_schema(
+    P.start("fill"),
+    P.positional("fill", T.boolean),
+    P.pair("mode", T.string),
+    P.pair("thermal_gap", T.number),
+    P.pair("thermal_bridge_width", T.number),
+    P.object(
+        "smoothing",
+        {},
+        P.start("smoothing"),
+        P.positional("style", T.string),
         P.pair("radius", T.number),
-        P.pair("island_removal_mode", T.number),
-        P.pair("island_area_min", T.number),
-        P.pair("hatch_thickness", T.number),
-        P.pair("hatch_gap", T.number),
-        P.pair("hatch_orientation", T.number),
-        P.pair("hatch_smoothing_level", T.number),
-        P.pair("hatch_smoothing_value", T.number),
-        P.pair("hatch_border_algorithm", T.string),
-        P.pair("hatch_min_hole_area", T.number),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_ZoneFill;
+    ),
+    P.pair("radius", T.number),
+    P.pair("island_removal_mode", T.number),
+    P.pair("island_area_min", T.number),
+    P.pair("hatch_thickness", T.number),
+    P.pair("hatch_gap", T.number),
+    P.pair("hatch_orientation", T.number),
+    P.pair("hatch_smoothing_level", T.number),
+    P.pair("hatch_smoothing_value", T.number),
+    P.pair("hatch_border_algorithm", T.string),
+    P.pair("hatch_min_hole_area", T.number),
+    P.pair("uuid", T.string),
+);
+
+function parseZoneFill(expr: Parseable): B.I_ZoneFill {
+    return parse_with(expr, ZONE_FILL_SCHEMA) as unknown as B.I_ZoneFill;
 }
+
+const ZONE_KEEPOUT_SCHEMA = compile_schema(
+    P.start("keepout"),
+    P.pair("tracks", T.string),
+    P.pair("vias", T.string),
+    P.pair("pads", T.string),
+    P.pair("copperpour", T.string),
+    P.pair("footprints", T.string),
+    P.pair("uuid", T.string),
+);
 
 function parseZoneKeepout(expr: Parseable): B.I_ZoneKeepout {
-    return parse_expr(
-        expr,
-        P.start("keepout"),
-        P.pair("tracks", T.string),
-        P.pair("vias", T.string),
-        P.pair("pads", T.string),
-        P.pair("copperpour", T.string),
-        P.pair("footprints", T.string),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_ZoneKeepout;
+    return parse_with(expr, ZONE_KEEPOUT_SCHEMA) as unknown as B.I_ZoneKeepout;
 }
 
+const ZONE_SCHEMA = compile_schema(
+    P.start("zone"),
+    P.atom("locked"),
+    P.pair("net", T.net),
+    P.pair("net_name", T.string),
+    P.pair("name", T.string),
+    P.pair("layer", T.string),
+    P.list("layers", T.string),
+    P.object(
+        "hatch",
+        {},
+        P.start("hatch"),
+        P.positional("style", T.string),
+        P.positional("pitch", T.number),
+    ),
+    P.pair("priority", T.number),
+    P.object(
+        "connect_pads",
+        {},
+        P.start("connect_pads"),
+        P.positional("type", T.string),
+        P.pair("clearance", T.number),
+    ),
+    P.pair("min_thickness", T.number),
+    P.pair("filled_areas_thickness", T.boolean),
+    P.item("keepout", parseZoneKeepout),
+    P.item("fill", parseZoneFill),
+    P.collection("polygons", "polygon", T.item(parse_polygon)),
+    P.collection(
+        "filled_polygons",
+        "filled_polygon",
+        T.item(parse_filled_polygon),
+    ),
+    P.pair("tstamp", T.string),
+    P.pair("uuid", T.string),
+);
+
 function parseZone(expr: Parseable): B.I_Zone {
-    return parse_expr(
-        expr,
-        P.start("zone"),
-        P.atom("locked"),
-        P.pair("net", T.net),
-        P.pair("net_name", T.string),
-        P.pair("name", T.string),
-        P.pair("layer", T.string),
-        P.list("layers", T.string),
-        P.object(
-            "hatch",
-            {},
-            P.start("hatch"),
-            P.positional("style", T.string),
-            P.positional("pitch", T.number),
-        ),
-        P.pair("priority", T.number),
-        P.object(
-            "connect_pads",
-            {},
-            P.start("connect_pads"),
-            P.positional("type", T.string),
-            P.pair("clearance", T.number),
-        ),
-        P.pair("min_thickness", T.number),
-        P.pair("filled_areas_thickness", T.boolean),
-        P.item("keepout", parseZoneKeepout),
-        P.item("fill", parseZoneFill),
-        P.collection("polygons", "polygon", T.item(parse_polygon)),
-        P.collection(
-            "filled_polygons",
-            "filled_polygon",
-            T.item(parse_filled_polygon),
-        ),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_Zone;
+    return parse_with(expr, ZONE_SCHEMA) as unknown as B.I_Zone;
+}
+
+function parseZoneStreamed(
+    src: string,
+    start: number,
+    end: number,
+): B.I_Zone {
+    const out: Record<string, any> = {};
+    const defs = ZONE_SCHEMA.defs_map;
+    const ok = scan_sexpr_children(
+        src,
+        start,
+        end,
+        "zone",
+        (tag, cStart, cEnd) => {
+            const def = defs.get(tag);
+            if (!def) return;
+            const child = listify_range(src, cStart, cEnd, true)[0];
+            if (child !== undefined) {
+                out[def.name] = def.fn(out, def.name, child);
+            }
+        },
+        (scalar) => {
+            if (typeof scalar === "string") {
+                const def = defs.get(scalar);
+                if (def) out[def.name] = def.fn(out, def.name, scalar);
+            }
+        },
+    );
+    if (!ok) {
+        const expr = listify_range(src, start, end, true)[0] as List;
+        return parseZone(expr);
+    }
+    return out as unknown as B.I_Zone;
 }
 
 /**
@@ -673,119 +850,123 @@ function parseBoardVariant(expr: Parseable): B.I_BoardVariant {
     return variant;
 }
 
+const FOOTPRINT_SCHEMA = compile_schema(
+    P.start("footprint"),
+    P.positional("library_link", T.string),
+    P.pair("version", T.number),
+    P.pair("embedded_fonts", T.boolean),
+    P.pair("generator", T.string),
+    P.atom("locked"),
+    P.atom("placed"),
+    P.pair("layer", T.string),
+    P.pair("tedit", T.string),
+    P.pair("tstamp", T.string),
+    P.item("at", parseAt),
+    P.pair("uuid", T.string),
+    P.pair("descr", T.string),
+    P.pair("tags", T.string),
+    P.pair("sheetname", T.string),
+    P.pair("sheetfile", T.string),
+    P.pair("path", T.string),
+    P.pair("autoplace_cost90", T.number),
+    P.pair("autoplace_cost180", T.number),
+    P.pair("solder_mask_margin", T.number),
+    P.pair("solder_paste_margin", T.number),
+    P.pair("solder_paste_margin_ratio", T.number, {
+        legacy: ["solder_paste_ratio"],
+    }),
+    P.pair("clearance", T.number),
+    P.pair("zone_connect", T.number),
+    P.pair("thermal_width", T.number),
+    P.pair("thermal_gap", T.number),
+    P.object(
+        "attr",
+        {},
+        P.start("attr"),
+        P.atom("through_hole"),
+        P.atom("smd"),
+        P.atom("virtual"),
+        P.atom("board_only"),
+        P.atom("exclude_from_pos_files"),
+        P.atom("exclude_from_bom"),
+        P.atom("dnp"),
+        P.atom("allow_solder_mask_bridges"),
+        P.atom("allow_missing_courtyard"),
+    ),
+    P.collection("variants", "variant", T.item(parseFootprintVariant)),
+    P.dict("properties", "property", T.string),
+    P.collection(
+        "properties_kicad_8",
+        "property",
+        T.item(parsePropertyKicad8),
+    ),
+    P.collection("drawings", "fp_line", T.item(parse_fp_Line)),
+    P.collection("drawings", "fp_circle", T.item(parse_fp_Circle)),
+    P.collection("drawings", "fp_arc", T.item(parse_fp_Arc)),
+    P.collection("drawings", "fp_poly", T.item(parse_fp_poly)),
+    P.collection("drawings", "fp_rect", T.item(parse_fp_Rect)),
+    P.collection("drawings", "fp_curve", T.item(parse_fp_curve)),
+    P.collection("fp_texts", "fp_text", T.item(parseFpText)),
+    P.collection("zones", "zone", T.item(parseZone)),
+    P.collection("models", "model", T.item(parseModel)),
+    P.collection("pads", "pad", T.item(parsePad)),
+);
+
 function parseFootprint(expr: Parseable): B.I_Footprint {
-    return parse_expr(
-        expr,
-        P.start("footprint"),
-        P.positional("library_link", T.string),
-        P.pair("version", T.number),
-        P.pair("embedded_fonts", T.boolean),
-        P.pair("generator", T.string),
-        P.atom("locked"),
-        P.atom("placed"),
-        P.pair("layer", T.string),
-        P.pair("tedit", T.string),
-        P.pair("tstamp", T.string),
-        P.item("at", parseAt),
-        P.pair("uuid", T.string),
-        P.pair("descr", T.string),
-        P.pair("tags", T.string),
-        P.pair("sheetname", T.string),
-        P.pair("sheetfile", T.string),
-        P.pair("path", T.string),
-        P.pair("autoplace_cost90", T.number),
-        P.pair("autoplace_cost180", T.number),
-        P.pair("solder_mask_margin", T.number),
-        P.pair("solder_paste_margin", T.number),
-        P.pair("solder_paste_margin_ratio", T.number, {
-            legacy: ["solder_paste_ratio"],
-        }),
-        P.pair("clearance", T.number),
-        P.pair("zone_connect", T.number),
-        P.pair("thermal_width", T.number),
-        P.pair("thermal_gap", T.number),
-        P.object(
-            "attr",
-            {},
-            P.start("attr"),
-            P.atom("through_hole"),
-            P.atom("smd"),
-            P.atom("virtual"),
-            P.atom("board_only"),
-            P.atom("exclude_from_pos_files"),
-            P.atom("exclude_from_bom"),
-            P.atom("dnp"),
-            P.atom("allow_solder_mask_bridges"),
-            P.atom("allow_missing_courtyard"),
-        ),
-        P.collection("variants", "variant", T.item(parseFootprintVariant)),
-        P.dict("properties", "property", T.string),
-        P.collection(
-            "properties_kicad_8",
-            "property",
-            T.item(parsePropertyKicad8),
-        ),
-        P.collection("drawings", "fp_line", T.item(parse_fp_Line)),
-        P.collection("drawings", "fp_circle", T.item(parse_fp_Circle)),
-        P.collection("drawings", "fp_arc", T.item(parse_fp_Arc)),
-        P.collection("drawings", "fp_poly", T.item(parse_fp_poly)),
-        P.collection("drawings", "fp_rect", T.item(parse_fp_Rect)),
-        P.collection("drawings", "fp_curve", T.item(parse_fp_curve)),
-        P.collection("fp_texts", "fp_text", T.item(parseFpText)),
-        P.collection("zones", "zone", T.item(parseZone)),
-        P.collection("models", "model", T.item(parseModel)),
-        P.collection("pads", "pad", T.item(parsePad)),
-    ) as unknown as B.I_Footprint;
+    return parse_with(expr, FOOTPRINT_SCHEMA) as unknown as B.I_Footprint;
 }
+
+const LINE_SEGMENT_SCHEMA = compile_schema(
+    P.start("segment"),
+    P.vec2("start"),
+    P.vec2("end"),
+    P.pair("width", T.number),
+    P.pair("layer", T.string),
+    P.pair("net", T.net),
+    P.atom("locked"),
+    P.pair("tstamp", T.string),
+    P.pair("uuid", T.string),
+);
 
 function parseLineSegment(expr: Parseable): B.I_LineSegment {
-    return parse_expr(
-        expr,
-        P.start("segment"),
-        P.vec2("start"),
-        P.vec2("end"),
-        P.pair("width", T.number),
-        P.pair("layer", T.string),
-        P.pair("net", T.net),
-        P.atom("locked"),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_LineSegment;
+    return parse_with(expr, LINE_SEGMENT_SCHEMA) as unknown as B.I_LineSegment;
 }
+
+const ARC_SEGMENT_SCHEMA = compile_schema(
+    P.start("arc"),
+    P.vec2("start"),
+    P.vec2("mid"),
+    P.vec2("end"),
+    P.pair("width", T.number),
+    P.pair("layer", T.string),
+    P.pair("net", T.net),
+    P.atom("locked"),
+    P.pair("tstamp", T.string),
+    P.pair("uuid", T.string),
+);
 
 function parseArcSegment(expr: Parseable): B.I_ArcSegment {
-    return parse_expr(
-        expr,
-        P.start("arc"),
-        P.vec2("start"),
-        P.vec2("mid"),
-        P.vec2("end"),
-        P.pair("width", T.number),
-        P.pair("layer", T.string),
-        P.pair("net", T.net),
-        P.atom("locked"),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_ArcSegment;
+    return parse_with(expr, ARC_SEGMENT_SCHEMA) as unknown as B.I_ArcSegment;
 }
 
+const VIA_SCHEMA = compile_schema(
+    P.start("via"),
+    P.item("at", parseAt),
+    P.pair("size", T.number),
+    P.pair("drill", T.number),
+    P.list("layers", T.string),
+    P.atom("remove_unused_layers"),
+    P.atom("keep_end_layers"),
+    P.atom("locked"),
+    P.atom("free"),
+    P.pair("net", T.net),
+    P.pair("tstamp", T.string),
+    P.pair("uuid", T.string),
+    P.atom("type", ["blind", "micro", "through-hole"]),
+);
+
 function parseVia(expr: Parseable): B.I_Via {
-    return parse_expr(
-        expr,
-        P.start("via"),
-        P.item("at", parseAt),
-        P.pair("size", T.number),
-        P.pair("drill", T.number),
-        P.list("layers", T.string),
-        P.atom("remove_unused_layers"),
-        P.atom("keep_end_layers"),
-        P.atom("locked"),
-        P.atom("free"),
-        P.pair("net", T.net),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-        P.atom("type", ["blind", "micro", "through-hole"]),
-    ) as unknown as B.I_Via;
+    return parse_with(expr, VIA_SCHEMA) as unknown as B.I_Via;
 }
 
 function parseGroup(expr: Parseable): B.I_Group {
@@ -798,6 +979,50 @@ function parseGroup(expr: Parseable): B.I_Group {
         P.collection("members", "members", T.string),
     ) as unknown as B.I_Group;
 }
+
+const BOARD_SCHEMA = compile_schema(
+    P.start("kicad_pcb"),
+    P.pair("version", T.number),
+    P.pair("generator", T.string),
+    P.pair("embedded_fonts", T.boolean),
+    P.pair("generator_version", T.string),
+    P.object(
+        "general",
+        {},
+        P.start("general"),
+        P.pair("thickness", T.number),
+        P.atom("legacy_teardrops"),
+    ),
+    P.item("paper", parsePaper),
+    P.item("title_block", parseTitleBlock),
+    P.item("setup", parseSetup),
+    // `P.dict` has already taken the key from the expression and
+    // passes the value here. Treating that value as the expression
+    // again indexed into the string: `(property "VERSION" "1.4.0")`
+    // parsed to `"4"`, so a board's text variables resolved to a
+    // single character of themselves.
+    P.dict("properties", "property", T.string),
+    P.list("layers", T.item(parseLayer)),
+    P.collection("nets", "net", T.item(parseNet)),
+    P.expr("variants", (obj: Record<string, any>, name: string, e: unknown) =>
+        (e as any[]).slice(1).map((entry) => parseBoardVariant(entry)),
+    ),
+    P.collection("footprints", "footprint", T.item(parseFootprint)),
+    P.collection("footprints", "module", T.item(parseFootprint)), // Support legacy module
+    P.collection("zones", "zone", T.item(parseZone)),
+    P.collection("segments", "segment", T.item(parseLineSegment)),
+    P.collection("segments", "arc", T.item(parseArcSegment)),
+    P.collection("vias", "via", T.item(parseVia)),
+    P.collection("drawings", "gr_line", T.item(parse_gr_Line)),
+    P.collection("drawings", "gr_circle", T.item(parse_gr_Circle)),
+    P.collection("drawings", "gr_arc", T.item(parse_gr_Arc)),
+    P.collection("drawings", "gr_poly", T.item(parse_gr_poly)),
+    P.collection("drawings", "gr_rect", T.item(parse_gr_Rect)),
+    P.collection("drawings", "gr_curve", T.item(parse_gr_curve)),
+    P.collection("drawings", "gr_text", T.item(parseGrText)),
+    P.collection("drawings", "dimension", T.item(parseDimension)),
+    P.collection("groups", "group", T.item(parseGroup)),
+);
 
 export class BoardParser {
     /**
@@ -818,63 +1043,51 @@ export class BoardParser {
         const want_breakdown =
             isEcadPerfLogEnabled() && text.length > 1_000_000;
         const t0 = want_breakdown ? performance.now() : 0;
-        const expr = listify(text); // Tokenize and listify here
-        const t1 = want_breakdown ? performance.now() : 0;
-        // Need to handle if listify returns a list of expressions or a single root expression.
-        // Typically kicad_pcb is the single root.
+
+        // Stream top-level `(kicad_pcb ...)` children one at a time so we never
+        // hold a full multi-hundred-MB intermediate S-expr AST in RAM, and skip
+        // unreferenced top-level blocks (e.g. KiCad 9 `(embedded_files ...)`
+        // base64 blobs) in O(1) memory.
+        const out: Record<string, any> = {};
+        const defs = BOARD_SCHEMA.defs_map;
+        try {
+            const streamed = scan_sexpr_children(
+                text,
+                0,
+                text.length,
+                "kicad_pcb",
+                (tag, cStart, cEnd) => {
+                    if (tag === "zone") {
+                        const list = out["zones"] ?? [];
+                        list.push(parseZoneStreamed(text, cStart, cEnd));
+                        out["zones"] = list;
+                        return;
+                    }
+                    const def = defs.get(tag);
+                    if (!def) return; // skips embedded_files & unknown blocks with 0 allocs
+                    const child = listify_range(text, cStart, cEnd, true)[0];
+                    if (child !== undefined) {
+                        out[def.name] = def.fn(out, def.name, child);
+                    }
+                },
+            );
+            if (streamed) {
+                if (want_breakdown) {
+                    const t1 = performance.now();
+                    ecadPerfLog(
+                        `PCB streamed  ${(text.length / 1_048_576).toFixed(1)}MB  total=${(t1 - t0).toFixed(0)}ms`,
+                    );
+                }
+                return out as unknown as B.I_KicadPCB;
+            }
+        } finally {
+            release_pts_scratch();
+        }
+
+        // Fallback for non-standard/malformed inputs so error messages stay identical.
+        const expr = listify(text);
         const root =
             expr.length === 1 && Array.isArray(expr[0]) ? expr[0] : expr;
-
-        const result = parse_expr(
-            root,
-            P.start("kicad_pcb"),
-            P.pair("version", T.number),
-            P.pair("generator", T.string),
-            P.pair("embedded_fonts", T.boolean),
-            P.pair("generator_version", T.string),
-            P.object(
-                "general",
-                {},
-                P.start("general"),
-                P.pair("thickness", T.number),
-                P.atom("legacy_teardrops"),
-            ),
-            P.item("paper", parsePaper),
-            P.item("title_block", parseTitleBlock),
-            P.item("setup", parseSetup),
-            // `P.dict` has already taken the key from the expression and
-            // passes the value here. Treating that value as the expression
-            // again indexed into the string: `(property "VERSION" "1.4.0")`
-            // parsed to `"4"`, so a board's text variables resolved to a
-            // single character of themselves.
-            P.dict("properties", "property", T.string),
-            P.list("layers", T.item(parseLayer)),
-            P.collection("nets", "net", T.item(parseNet)),
-            P.expr("variants", (obj: Record<string, any>, name: string, e: unknown) =>
-                (e as any[]).slice(1).map((entry) => parseBoardVariant(entry)),
-            ),
-            P.collection("footprints", "footprint", T.item(parseFootprint)),
-            P.collection("footprints", "module", T.item(parseFootprint)), // Support legacy module
-            P.collection("zones", "zone", T.item(parseZone)),
-            P.collection("segments", "segment", T.item(parseLineSegment)),
-            P.collection("segments", "arc", T.item(parseArcSegment)),
-            P.collection("vias", "via", T.item(parseVia)),
-            P.collection("drawings", "gr_line", T.item(parse_gr_Line)),
-            P.collection("drawings", "gr_circle", T.item(parse_gr_Circle)),
-            P.collection("drawings", "gr_arc", T.item(parse_gr_Arc)),
-            P.collection("drawings", "gr_poly", T.item(parse_gr_poly)),
-            P.collection("drawings", "gr_rect", T.item(parse_gr_Rect)),
-            P.collection("drawings", "gr_curve", T.item(parse_gr_curve)),
-            P.collection("drawings", "gr_text", T.item(parseGrText)),
-            P.collection("drawings", "dimension", T.item(parseDimension)),
-            P.collection("groups", "group", T.item(parseGroup)),
-        ) as unknown as B.I_KicadPCB;
-        if (want_breakdown) {
-            const t2 = performance.now();
-            ecadPerfLog(
-                `PCB breakdown  ${(text.length / 1_048_576).toFixed(1)}MB  listify=${(t1 - t0).toFixed(0)}ms  parse_expr=${(t2 - t1).toFixed(0)}ms`,
-            );
-        }
-        return result;
+        return parse_with(root, BOARD_SCHEMA) as unknown as B.I_KicadPCB;
     }
 }

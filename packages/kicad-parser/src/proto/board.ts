@@ -127,6 +127,12 @@ export interface I_Arc extends I_GraphicItem {
 
 export interface I_Poly extends I_GraphicItem {
     pts: ({ x: number; y: number } | I_Arc)[];
+    /**
+     * Optional interleaved xy coordinates for arc-free filled polygons.
+     * When set, `pts` is empty and consumers read `coords` directly without
+     * allocating per-vertex `{ x, y }` objects.
+     */
+    coords?: Float64Array;
     width: number;
     fill: "none" | "solid" | "hatch" | "yes" | "no";
     island: boolean;

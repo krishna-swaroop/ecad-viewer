@@ -119,7 +119,7 @@ export class WebGL2Renderer extends Renderer {
             this.#size_observer.observe(this.canvas);
         }
 
-        const dpr = window.devicePixelRatio;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const rect = this.canvas.getBoundingClientRect();
         const logical_w = rect.width;
         const logical_h = rect.height;

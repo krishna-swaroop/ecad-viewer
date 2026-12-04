@@ -5,7 +5,14 @@
 */
 
 import type * as S from "./proto/schematic";
-import { P, type Parseable, T, parse_expr } from "./sexpr";
+import {
+    P,
+    type Parseable,
+    T,
+    compile_schema,
+    parse_expr,
+    parse_with,
+} from "./sexpr";
 import {
     parseAt,
     parseEffects,
@@ -13,52 +20,61 @@ import {
     parseStroke,
     parseTitleBlock,
 } from "./common";
-import { listify, type List } from "./tokenizer";
+import {
+    listify,
+    listify_range,
+    scan_sexpr_children,
+    type List,
+} from "./tokenizer";
 import { serializeSchematic, serializeLibSymbol } from "./schematic_serializer";
 import { ecadPerfLog, isEcadPerfLogEnabled } from "./perf_log";
 
+const FILL_SCHEMA = compile_schema(
+    P.start("fill"),
+    P.color(),
+    P.pair("type", T.string),
+);
+
 function parseFill(expr: Parseable): S.I_Fill {
-    const parsed = parse_expr(
-        expr,
-        P.start("fill"),
-        P.color(),
-        P.pair("type", T.string),
-    ) as any;
+    const parsed = parse_with(expr, FILL_SCHEMA) as any;
     return {
         type: parsed.type || "none",
         color: parsed.color,
     } as S.I_Fill;
 }
 
+const WIRE_SCHEMA = compile_schema(
+    P.start("wire"),
+    P.list("pts", T.vec2),
+    P.item("stroke", parseStroke),
+    P.pair("uuid", T.string),
+);
+
 function parseWire(expr: Parseable): S.I_Wire {
-    return parse_expr(
-        expr,
-        P.start("wire"),
-        P.list("pts", T.vec2),
-        P.item("stroke", parseStroke),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_Wire;
+    return parse_with(expr, WIRE_SCHEMA) as unknown as S.I_Wire;
 }
+
+const BUS_SCHEMA = compile_schema(
+    P.start("bus"),
+    P.list("pts", T.vec2),
+    P.item("stroke", parseStroke),
+    P.pair("uuid", T.string),
+);
 
 function parseBus(expr: Parseable): S.I_Bus {
-    return parse_expr(
-        expr,
-        P.start("bus"),
-        P.list("pts", T.vec2),
-        P.item("stroke", parseStroke),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_Bus;
+    return parse_with(expr, BUS_SCHEMA) as unknown as S.I_Bus;
 }
 
+const BUS_ENTRY_SCHEMA = compile_schema(
+    P.start("bus_entry"),
+    P.item("at", parseAt),
+    P.vec2("size"),
+    P.item("stroke", parseStroke),
+    P.pair("uuid", T.string),
+);
+
 function parseBusEntry(expr: Parseable): S.I_BusEntry {
-    return parse_expr(
-        expr,
-        P.start("bus_entry"),
-        P.item("at", parseAt),
-        P.vec2("size"),
-        P.item("stroke", parseStroke),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_BusEntry;
+    return parse_with(expr, BUS_ENTRY_SCHEMA) as unknown as S.I_BusEntry;
 }
 
 function parseBusAlias(expr: Parseable): S.I_BusAlias {
@@ -82,50 +98,52 @@ function parseBusAlias(expr: Parseable): S.I_BusAlias {
     ) as unknown as S.I_BusAlias;
 }
 
+const JUNCTION_SCHEMA = compile_schema(
+    P.start("junction"),
+    P.item("at", parseAt),
+    P.pair("diameter", T.number),
+    P.color(),
+    P.pair("uuid", T.string),
+);
+
 function parseJunction(expr: Parseable): S.I_Junction {
-    return parse_expr(
-        expr,
-        P.start("junction"),
-        P.item("at", parseAt),
-        P.pair("diameter", T.number),
-        P.color(),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_Junction;
+    return parse_with(expr, JUNCTION_SCHEMA) as unknown as S.I_Junction;
 }
 
+const NO_CONNECT_SCHEMA = compile_schema(
+    P.start("no_connect"),
+    P.item("at", parseAt),
+    P.pair("uuid", T.string),
+);
+
 function parseNoConnect(expr: Parseable): S.I_NoConnect {
-    return parse_expr(
-        expr,
-        P.start("no_connect"),
-        P.item("at", parseAt),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_NoConnect;
+    return parse_with(expr, NO_CONNECT_SCHEMA) as unknown as S.I_NoConnect;
 }
 
 // Graphic Items
 
+const POLYLINE_SCHEMA = compile_schema(
+    P.start("polyline"),
+    P.list("pts", T.vec2),
+    P.item("stroke", parseStroke),
+    P.item("fill", parseFill),
+    P.pair("uuid", T.string),
+);
+
 function parsePolyline(expr: Parseable): S.I_Polyline {
-    const parsed = parse_expr(
-        expr,
-        P.start("polyline"),
-        P.list("pts", T.vec2),
-        P.item("stroke", parseStroke),
-        P.item("fill", parseFill),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_Polyline;
+    const parsed = parse_with(expr, POLYLINE_SCHEMA) as unknown as S.I_Polyline;
     return { ...parsed, type: "polyline" };
 }
 
 function parseCenterOrStartOrEnd(
     expr: Parseable,
-    name: string,
+    _name: string,
 ): { x: number; y: number } {
     // Check if the expression has an inner (xy x y) or just x y as arguments
     if (Array.isArray(expr)) {
         // First check if the second element is another array starting with "xy"
         if (expr.length >= 2 && Array.isArray(expr[1]) && expr[1][0] === "xy") {
-            // Case: (name (xy x y))
-            return parse_expr(expr, P.start(name), P.vec2("xy"))["xy"];
+            return { x: (expr[1][1] as number) || 0, y: (expr[1][2] as number) || 0 };
         } else if (
             expr.length >= 3 &&
             typeof expr[1] === "number" &&
@@ -139,77 +157,84 @@ function parseCenterOrStartOrEnd(
     return { x: 0, y: 0 };
 }
 
+const RECTANGLE_SCHEMA = compile_schema(
+    P.start("rectangle"),
+    P.item("start", (e) => parseCenterOrStartOrEnd(e, "start")),
+    P.item("end", (e) => parseCenterOrStartOrEnd(e, "end")),
+    P.item("stroke", parseStroke),
+    P.item("fill", parseFill),
+    P.pair("uuid", T.string),
+);
+
 function parseRectangle(expr: Parseable): S.I_Rectangle {
-    const parsed = parse_expr(
+    const parsed = parse_with(
         expr,
-        P.start("rectangle"),
-        P.item("start", (e) => parseCenterOrStartOrEnd(e, "start")),
-        P.item("end", (e) => parseCenterOrStartOrEnd(e, "end")),
-        P.item("stroke", parseStroke),
-        P.item("fill", parseFill),
-        P.pair("uuid", T.string),
+        RECTANGLE_SCHEMA,
     ) as unknown as S.I_Rectangle;
     return { ...parsed, type: "rectangle" };
 }
 
+const CIRCLE_SCHEMA = compile_schema(
+    P.start("circle"),
+    P.item("center", (e) => parseCenterOrStartOrEnd(e, "center")),
+    P.pair("radius", T.number),
+    P.item("stroke", parseStroke),
+    P.item("fill", parseFill),
+    P.pair("uuid", T.string),
+);
+
 function parseCircle(expr: Parseable): S.I_Circle {
-    // Parse circle, handling (center (xy x y)) or (center x y)
-    const parsed = parse_expr(
-        expr,
-        P.start("circle"),
-        P.item("center", (e) => parseCenterOrStartOrEnd(e, "center")),
-        P.pair("radius", T.number),
-        P.item("stroke", parseStroke),
-        P.item("fill", parseFill),
-        P.pair("uuid", T.string),
-    ) as any;
+    const parsed = parse_with(expr, CIRCLE_SCHEMA) as any;
     return { ...parsed, type: "circle" };
 }
 
+const ARC_SCHEMA = compile_schema(
+    P.start("arc"),
+    P.item("start", (e) => parseCenterOrStartOrEnd(e, "start")),
+    P.item("mid", (e) => parseCenterOrStartOrEnd(e, "mid")),
+    P.item("end", (e) => parseCenterOrStartOrEnd(e, "end")),
+    P.object(
+        "radius",
+        {},
+        P.start("radius"),
+        P.item("at", (e) => parseCenterOrStartOrEnd(e, "at")),
+        P.pair("length"),
+        P.item("angles", (e) => parseCenterOrStartOrEnd(e, "angles")),
+    ),
+    P.item("stroke", parseStroke),
+    P.item("fill", parseFill),
+    P.pair("uuid", T.string),
+);
+
 function parseArc(expr: Parseable): S.I_Arc {
-    const parsed = parse_expr(
-        expr,
-        P.start("arc"),
-        P.item("start", (e) => parseCenterOrStartOrEnd(e, "start")),
-        P.item("mid", (e) => parseCenterOrStartOrEnd(e, "mid")),
-        P.item("end", (e) => parseCenterOrStartOrEnd(e, "end")),
-        P.object(
-            "radius",
-            {},
-            P.start("radius"),
-            P.item("at", (e) => parseCenterOrStartOrEnd(e, "at")),
-            P.pair("length"),
-            P.item("angles", (e) => parseCenterOrStartOrEnd(e, "angles")),
-        ),
-        P.item("stroke", parseStroke),
-        P.item("fill", parseFill),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_Arc;
+    const parsed = parse_with(expr, ARC_SCHEMA) as unknown as S.I_Arc;
     return { ...parsed, type: "arc" };
 }
 
+const BEZIER_SCHEMA = compile_schema(
+    P.start("bezier"),
+    P.list("pts", T.vec2),
+    P.item("stroke", parseStroke),
+    P.item("fill", parseFill),
+    P.pair("uuid", T.string),
+);
+
 function parseBezier(expr: Parseable): S.I_Bezier {
-    const parsed = parse_expr(
-        expr,
-        P.start("bezier"),
-        P.list("pts", T.vec2),
-        P.item("stroke", parseStroke),
-        P.item("fill", parseFill),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_Bezier;
+    const parsed = parse_with(expr, BEZIER_SCHEMA) as unknown as S.I_Bezier;
     return { ...parsed, type: "bezier" };
 }
 
+const TEXT_SCHEMA = compile_schema(
+    P.start("text"),
+    P.positional("text", T.string),
+    P.item("at", parseAt),
+    P.item("effects", parseEffects),
+    P.pair("exclude_from_sim", T.boolean),
+    P.pair("uuid", T.string),
+);
+
 function parseText(expr: Parseable): S.I_Text {
-    const parsed = parse_expr(
-        expr,
-        P.start("text"),
-        P.positional("text", T.string),
-        P.item("at", parseAt),
-        P.item("effects", parseEffects),
-        P.pair("exclude_from_sim", T.boolean),
-        P.pair("uuid", T.string),
-    ) as unknown as S.I_Text;
+    const parsed = parse_with(expr, TEXT_SCHEMA) as unknown as S.I_Text;
     return { ...parsed, type: "text" };
 }
 
@@ -346,19 +371,20 @@ function parseNetLabel(expr: Parseable): S.I_NetLabel {
     ) as unknown as S.I_NetLabel;
 }
 
+const PROPERTY_SCHEMA = compile_schema(
+    P.start("property"),
+    P.positional("name", T.string),
+    P.positional("text", T.string),
+    P.pair("id", T.number),
+    P.item("at", parseAt),
+    P.item("effects", parseEffects),
+    P.atom("show_name"),
+    P.atom("do_not_autoplace"),
+    P.atom("hide"),
+);
+
 function parseProperty(expr: Parseable): S.I_Property {
-    const parsed = parse_expr(
-        expr,
-        P.start("property"),
-        P.positional("name", T.string),
-        P.positional("text", T.string),
-        P.pair("id", T.number),
-        P.item("at", parseAt),
-        P.item("effects", parseEffects),
-        P.atom("show_name"),
-        P.atom("do_not_autoplace"),
-        P.atom("hide"),
-    ) as any;
+    const parsed = parse_with(expr, PROPERTY_SCHEMA) as any;
     return {
         name: parsed.name,
         text: parsed.text,
@@ -371,131 +397,143 @@ function parseProperty(expr: Parseable): S.I_Property {
     } as S.I_Property;
 }
 
+const GLOBAL_LABEL_SCHEMA = compile_schema(
+    P.start("global_label"),
+    P.positional("text", T.string),
+    P.item("at", parseAt),
+    P.item("effects", parseEffects),
+    P.atom("fields_autoplaced"),
+    P.pair("uuid", T.string),
+    P.pair("shape", T.string),
+    P.collection("properties", "property", T.item(parseProperty)),
+);
+
 function parseGlobalLabel(expr: Parseable): S.I_GlobalLabel {
-    return parse_expr(
-        expr,
-        P.start("global_label"),
-        P.positional("text", T.string),
-        P.item("at", parseAt),
-        P.item("effects", parseEffects),
-        P.atom("fields_autoplaced"),
-        P.pair("uuid", T.string),
-        P.pair("shape", T.string),
-        P.collection("properties", "property", T.item(parseProperty)),
-    ) as unknown as S.I_GlobalLabel;
+    return parse_with(expr, GLOBAL_LABEL_SCHEMA) as unknown as S.I_GlobalLabel;
 }
+
+const DIRECTIVE_LABEL_SCHEMA = compile_schema(
+    P.start("netclass_flag"),
+    P.positional("text", T.string),
+    P.pair("length", T.number),
+    P.pair("shape", T.string),
+    P.item("at", parseAt),
+    P.atom("fields_autoplaced"),
+    P.item("effects", parseEffects),
+    P.pair("uuid", T.string),
+    P.collection("properties", "property", T.item(parseProperty)),
+);
 
 /** A netclass flag (SCH_DIRECTIVE_LABEL); KiCad writes `netclass_flag`. */
 function parseDirectiveLabel(expr: Parseable): S.I_DirectiveLabel {
-    return parse_expr(
+    return parse_with(
         expr,
-        P.start("netclass_flag"),
-        P.positional("text", T.string),
-        P.pair("length", T.number),
-        P.pair("shape", T.string),
-        P.item("at", parseAt),
-        P.atom("fields_autoplaced"),
-        P.item("effects", parseEffects),
-        P.pair("uuid", T.string),
-        P.collection("properties", "property", T.item(parseProperty)),
+        DIRECTIVE_LABEL_SCHEMA,
     ) as unknown as S.I_DirectiveLabel;
 }
 
+const HIERARCHICAL_LABEL_SCHEMA = compile_schema(
+    P.start("hierarchical_label"),
+    P.positional("text", T.string),
+    P.item("at", parseAt),
+    P.item("effects", parseEffects),
+    P.atom("fields_autoplaced"),
+    P.pair("uuid", T.string),
+    P.pair("shape", T.string),
+);
+
 function parseHierarchicalLabel(expr: Parseable): S.I_HierarchicalLabel {
-    return parse_expr(
+    return parse_with(
         expr,
-        P.start("hierarchical_label"),
-        P.positional("text", T.string),
-        P.item("at", parseAt),
-        P.item("effects", parseEffects),
-        P.atom("fields_autoplaced"),
-        P.pair("uuid", T.string),
-        P.pair("shape", T.string),
+        HIERARCHICAL_LABEL_SCHEMA,
     ) as unknown as S.I_HierarchicalLabel;
 }
 
 // Pins
 
+const PIN_ALTERNATE_SCHEMA = compile_schema(
+    P.start("alternate"),
+    P.positional("name", T.string),
+    P.positional("type", T.string),
+    P.positional("shape", T.string),
+);
+
 function parsePinAlternate(expr: Parseable): S.I_PinAlternate {
-    return parse_expr(
-        expr,
-        P.start("alternate"),
-        P.positional("name", T.string),
-        P.positional("type", T.string),
-        P.positional("shape", T.string),
-    ) as unknown as S.I_PinAlternate;
+    return parse_with(expr, PIN_ALTERNATE_SCHEMA) as unknown as S.I_PinAlternate;
 }
+
+const PIN_SCHEMA = compile_schema(
+    P.start("pin"),
+    P.positional("type", T.string),
+    P.positional("shape", T.string),
+    P.atom("hide"),
+    P.item("at", parseAt),
+    P.pair("length", T.number),
+    P.object(
+        "name",
+        {},
+        P.start("name"),
+        P.positional("text", T.string),
+        P.item("effects", parseEffects),
+    ),
+    P.object(
+        "number",
+        {},
+        P.start("number"),
+        P.positional("text", T.string),
+        P.item("effects", parseEffects),
+    ),
+    P.collection("alternates", "alternate", T.item(parsePinAlternate)),
+);
 
 function parsePin(expr: Parseable): S.I_Pin {
-    return parse_expr(
-        expr,
-        P.start("pin"),
-        P.positional("type", T.string),
-        P.positional("shape", T.string),
-        P.atom("hide"),
-        P.item("at", parseAt),
-        P.pair("length", T.number),
-        P.object(
-            "name",
-            {},
-            P.start("name"),
-            P.positional("text", T.string),
-            P.item("effects", parseEffects),
-        ),
-        P.object(
-            "number",
-            {},
-            P.start("number"),
-            P.positional("text", T.string),
-            P.item("effects", parseEffects),
-        ),
-        P.collection("alternates", "alternate", T.item(parsePinAlternate)),
-    ) as unknown as S.I_Pin;
+    return parse_with(expr, PIN_SCHEMA) as unknown as S.I_Pin;
 }
 
+const PIN_INSTANCE_SCHEMA = compile_schema(
+    P.start("pin"),
+    P.positional("number", T.string),
+    P.pair("uuid", T.string),
+    P.pair("alternate", T.string),
+);
+
 function parsePinInstance(expr: Parseable): S.I_PinInstance {
-    return parse_expr(
-        expr,
-        P.start("pin"),
-        P.positional("number", T.string),
-        P.pair("uuid", T.string),
-        P.pair("alternate", T.string),
-    ) as unknown as S.I_PinInstance;
+    return parse_with(expr, PIN_INSTANCE_SCHEMA) as unknown as S.I_PinInstance;
 }
 
 // Symbols
 
+const LIB_SYMBOL_SCHEMA = compile_schema(
+    P.start("symbol"),
+    P.positional("name", T.string),
+    P.atom("power"),
+    P.object("pin_numbers", {}, P.start("pin_numbers"), P.atom("hide")),
+    P.object(
+        "pin_names",
+        {},
+        P.start("pin_names"),
+        P.pair("offset", T.number),
+        P.atom("hide"),
+    ),
+    P.pair("exclude_from_sim", T.boolean),
+    P.pair("in_bom", T.boolean),
+    P.pair("embedded_fonts", T.boolean),
+    P.pair("embedded_files", T.string),
+    P.pair("on_board", T.boolean),
+    P.collection("properties", "property", T.item(parseProperty)),
+    P.collection("pins", "pin", T.item(parsePin)),
+    P.collection("children", "symbol", T.item(parseLibSymbol)),
+    P.collection("drawings", "arc", T.item(parseArc)),
+    P.collection("drawings", "bezier", T.item(parseBezier)),
+    P.collection("drawings", "circle", T.item(parseCircle)),
+    P.collection("drawings", "polyline", T.item(parsePolyline)),
+    P.collection("drawings", "rectangle", T.item(parseRectangle)),
+    P.collection("drawings", "text", T.item(parseText)),
+    P.collection("drawings", "textbox", T.item(parseTextBox)),
+);
+
 function parseLibSymbol(expr: Parseable): S.I_LibSymbol {
-    // This is recursive
-    return parse_expr(
-        expr,
-        P.start("symbol"),
-        P.positional("name", T.string),
-        P.atom("power"),
-        P.object("pin_numbers", {}, P.start("pin_numbers"), P.atom("hide")),
-        P.object(
-            "pin_names",
-            {},
-            P.start("pin_names"),
-            P.pair("offset", T.number),
-            P.atom("hide"),
-        ),
-        P.pair("exclude_from_sim", T.boolean),
-        P.pair("in_bom", T.boolean),
-        P.pair("embedded_fonts", T.boolean),
-        P.pair("embedded_files", T.string), // T.any in original, string likely
-        P.pair("on_board", T.boolean),
-        P.collection("properties", "property", T.item(parseProperty)),
-        P.collection("pins", "pin", T.item(parsePin)),
-        P.collection("children", "symbol", T.item(parseLibSymbol)), // Recursion!
-        P.collection("drawings", "arc", T.item(parseArc)),
-        P.collection("drawings", "bezier", T.item(parseBezier)),
-        P.collection("drawings", "circle", T.item(parseCircle)),
-        P.collection("drawings", "polyline", T.item(parsePolyline)),
-        P.collection("drawings", "rectangle", T.item(parseRectangle)),
-        P.collection("drawings", "text", T.item(parseText)),
-        P.collection("drawings", "textbox", T.item(parseTextBox)),
-    ) as unknown as S.I_LibSymbol;
+    return parse_with(expr, LIB_SYMBOL_SCHEMA) as unknown as S.I_LibSymbol;
 }
 
 function parseVariantField(expr: Parseable): S.I_SchematicVariantField {
@@ -544,76 +582,72 @@ function parseVariant(expr: Parseable): S.I_SchematicVariant {
     return variant;
 }
 
-function parseSchematicSymbol(expr: Parseable): S.I_SchematicSymbol {
-    const parsed = parse_expr(
-        expr,
-        P.start("symbol"),
-        P.pair("lib_name", T.string),
-        P.pair("lib_id", T.string),
-        P.item("at", parseAt),
-        P.pair("mirror", T.string),
-        P.pair("exclude_from_sim", T.boolean),
-        P.pair("unit", T.number),
-        // KiCad renamed this token: `convert` is the legacy spelling and
-        // `body_style` is what a current KiCad writes. Its own parser accepts
-        // both (T_convert and T_body_style share a case in
-        // sch_io_kicad_sexpr_parser.cpp), so both are read here. Unmatched
-        // tokens are dropped silently by `parse_expr`, which is why reading
-        // only `convert` made every modern file look like body style 1.
-        P.pair("convert", T.number),
-        P.pair("body_style", T.number),
-        P.pair("in_bom", T.boolean),
-        P.pair("on_board", T.boolean),
-        P.pair("in_pos_files", T.boolean),
-        P.pair("dnp", T.boolean),
-        P.atom("fields_autoplaced"),
-        P.pair("uuid", T.string),
-        P.collection("properties", "property", T.item(parseProperty)),
-        P.collection("pins", "pin", T.item(parsePinInstance)),
-        P.object(
-            "default_instance",
-            {},
-            P.start("default_instance"),
-            P.pair("reference", T.string),
-            P.pair("unit", T.string),
-            P.pair("value", T.string),
-            P.pair("footprint", T.string),
-        ),
-        P.object(
-            "instances",
-            {},
-            P.start("instances"),
-            P.collection(
-                "projects",
-                "project",
-                T.object(
-                    null,
-                    P.start("project"),
-                    P.positional("name", T.string),
-                    P.collection(
-                        "paths",
-                        "path",
-                        T.object(
-                            null,
-                            P.start("path"),
-                            P.positional("path", T.string),
-                            P.pair("reference", T.string),
-                            P.pair("value", T.string),
-                            P.pair("unit", T.number),
-                            P.pair("footprint", T.string),
-                            P.collection(
-                                "variants",
-                                "variant",
-                                T.item(parseVariant),
-                            ),
+const SCHEMATIC_SYMBOL_SCHEMA = compile_schema(
+    P.start("symbol"),
+    P.pair("lib_name", T.string),
+    P.pair("lib_id", T.string),
+    P.item("at", parseAt),
+    P.pair("mirror", T.string),
+    P.pair("exclude_from_sim", T.boolean),
+    P.pair("unit", T.number),
+    P.pair("convert", T.number),
+    P.pair("body_style", T.number),
+    P.pair("in_bom", T.boolean),
+    P.pair("on_board", T.boolean),
+    P.pair("in_pos_files", T.boolean),
+    P.pair("dnp", T.boolean),
+    P.atom("fields_autoplaced"),
+    P.pair("uuid", T.string),
+    P.collection("properties", "property", T.item(parseProperty)),
+    P.collection("pins", "pin", T.item(parsePinInstance)),
+    P.object(
+        "default_instance",
+        {},
+        P.start("default_instance"),
+        P.pair("reference", T.string),
+        P.pair("unit", T.string),
+        P.pair("value", T.string),
+        P.pair("footprint", T.string),
+    ),
+    P.object(
+        "instances",
+        {},
+        P.start("instances"),
+        P.collection(
+            "projects",
+            "project",
+            T.object(
+                null,
+                P.start("project"),
+                P.positional("name", T.string),
+                P.collection(
+                    "paths",
+                    "path",
+                    T.object(
+                        null,
+                        P.start("path"),
+                        P.positional("path", T.string),
+                        P.pair("reference", T.string),
+                        P.pair("value", T.string),
+                        P.pair("unit", T.number),
+                        P.pair("footprint", T.string),
+                        P.collection(
+                            "variants",
+                            "variant",
+                            T.item(parseVariant),
                         ),
                     ),
                 ),
             ),
         ),
-    );
+    ),
+);
 
-    return parsed as unknown as S.I_SchematicSymbol;
+function parseSchematicSymbol(expr: Parseable): S.I_SchematicSymbol {
+    return parse_with(
+        expr,
+        SCHEMATIC_SYMBOL_SCHEMA,
+    ) as unknown as S.I_SchematicSymbol;
 }
 
 // Sheets
@@ -745,92 +779,135 @@ export {
     parseText,
     parseTextBox,
 };
+const SCHEMATIC_SCHEMA = compile_schema(
+    P.start("kicad_sch"),
+    P.pair("version", T.number),
+    P.pair("generator", T.string),
+    P.pair("generator_version", T.string),
+    P.pair("uuid", T.string),
+    P.item("paper", parsePaper),
+    P.pair("embedded_fonts", T.boolean),
+    P.item("title_block", parseTitleBlock),
+    // lib_symbols parsed as collection of symbols inside lib_symbols item
+    P.item("lib_symbols", (e) => {
+        const parsed = parse_expr(
+            e,
+            P.start("lib_symbols"),
+            P.collection("symbols", "symbol", T.item(parseLibSymbol)),
+        ) as any;
+        return parsed["symbols"] ?? [];
+    }),
+    P.collection("wires", "wire", T.item(parseWire)),
+    P.collection("buses", "bus", T.item(parseBus)),
+    P.collection("bus_entries", "bus_entry", T.item(parseBusEntry)),
+    P.collection("bus_aliases", "bus_alias", T.item(parseBusAlias)),
+    P.collection("junctions", "junction", T.item(parseJunction)),
+    P.collection("no_connects", "no_connect", T.item(parseNoConnect)),
+    P.collection("net_labels", "label", T.item(parseNetLabel)),
+    P.collection("global_labels", "global_label", T.item(parseGlobalLabel)),
+    P.collection(
+        "hierarchical_labels",
+        "hierarchical_label",
+        T.item(parseHierarchicalLabel),
+    ),
+    P.collection(
+        "directive_labels",
+        "netclass_flag",
+        T.item(parseDirectiveLabel),
+    ),
+    P.collection(
+        "directive_labels",
+        "directive_label",
+        T.item((e: Parseable) =>
+            parseDirectiveLabel(
+                Array.isArray(e) && e[0] == "directive_label"
+                    ? ["netclass_flag", ...e.slice(1)]
+                    : e,
+            ),
+        ),
+    ),
+
+    P.collection("symbols", "symbol", T.item(parseSchematicSymbol)),
+
+    P.collection("drawings", "polyline", T.item(parsePolyline)),
+    P.collection("drawings", "rectangle", T.item(parseRectangle)),
+    P.collection("drawings", "arc", T.item(parseArc)),
+    P.collection("drawings", "text", T.item(parseText)),
+    P.collection("drawings", "bezier", T.item(parseBezier)),
+    P.collection("drawings", "text_box", T.item(parseTextBox)),
+    P.collection("drawings", "circle", T.item(parseCircle)),
+
+    P.collection("images", "image", T.item(parseImage)),
+    P.collection("tables", "table", T.item(parseTable)),
+    P.item("sheet_instances", parseSheetInstances),
+    P.item("symbol_instances", parseSymbolInstances),
+    P.collection("sheets", "sheet", T.item(parseSchematicSheet)),
+);
+
 export class SchematicParser {
     public parse(text: string): S.I_KicadSch {
         const want_breakdown =
             isEcadPerfLogEnabled() && text.length > 1_000_000;
         const t0 = want_breakdown ? performance.now() : 0;
+
+        // Stream top-level `(kicad_sch ...)` children (and individual
+        // `(symbol ...)` entries inside `(lib_symbols ...)`) one at a time so
+        // peak heap never holds a full intermediate AST for multi-MB sheets.
+        const out: Record<string, any> = {};
+        const defs = SCHEMATIC_SCHEMA.defs_map;
+        const streamed = scan_sexpr_children(
+            text,
+            0,
+            text.length,
+            "kicad_sch",
+            (tag, cStart, cEnd) => {
+                if (tag === "lib_symbols") {
+                    const libSyms: S.I_LibSymbol[] = [];
+                    const ok = scan_sexpr_children(
+                        text,
+                        cStart,
+                        cEnd,
+                        "lib_symbols",
+                        (sTag, sStart, sEnd) => {
+                            if (sTag !== "symbol") return;
+                            const symExpr = listify_range(
+                                text,
+                                sStart,
+                                sEnd,
+                                false,
+                            )[0];
+                            if (Array.isArray(symExpr)) {
+                                libSyms.push(parseLibSymbol(symExpr));
+                            }
+                        },
+                    );
+                    if (ok) {
+                        out["lib_symbols"] = libSyms;
+                        return;
+                    }
+                }
+                const def = defs.get(tag);
+                if (!def) return;
+                const child = listify_range(text, cStart, cEnd, false)[0];
+                if (child !== undefined) {
+                    out[def.name] = def.fn(out, def.name, child);
+                }
+            },
+        );
+        if (streamed) {
+            if (want_breakdown) {
+                const t1 = performance.now();
+                ecadPerfLog(
+                    `SCH streamed  ${(text.length / 1_048_576).toFixed(1)}MB  total=${(t1 - t0).toFixed(0)}ms`,
+                );
+            }
+            return out as unknown as S.I_KicadSch;
+        }
+
         const expr = listify(text);
-        const t1 = want_breakdown ? performance.now() : 0;
         const root =
             expr.length === 1 && Array.isArray(expr[0]) ? expr[0] : expr;
-
-        const result = parse_expr(
-            root,
-            P.start("kicad_sch"),
-            P.pair("version", T.number),
-            P.pair("generator", T.string),
-            P.pair("generator_version", T.string),
-            P.pair("uuid", T.string),
-            P.item("paper", parsePaper),
-            P.pair("embedded_fonts", T.boolean),
-            P.item("title_block", parseTitleBlock),
-            // lib_symbols parsed as collection of symbols inside lib_symbols item
-            P.item("lib_symbols", (e) => {
-                const parsed = parse_expr(
-                    e,
-                    P.start("lib_symbols"),
-                    P.collection("symbols", "symbol", T.item(parseLibSymbol)),
-                ) as any;
-                return parsed["symbols"] ?? [];
-            }),
-            P.collection("wires", "wire", T.item(parseWire)),
-            P.collection("buses", "bus", T.item(parseBus)),
-            P.collection("bus_entries", "bus_entry", T.item(parseBusEntry)),
-            P.collection("bus_aliases", "bus_alias", T.item(parseBusAlias)),
-            P.collection("junctions", "junction", T.item(parseJunction)),
-            P.collection("no_connects", "no_connect", T.item(parseNoConnect)),
-            P.collection("net_labels", "label", T.item(parseNetLabel)),
-            P.collection(
-                "global_labels",
-                "global_label",
-                T.item(parseGlobalLabel),
-            ),
-            P.collection(
-                "hierarchical_labels",
-                "hierarchical_label",
-                T.item(parseHierarchicalLabel),
-            ),
-            P.collection(
-                "directive_labels",
-                "netclass_flag",
-                T.item(parseDirectiveLabel),
-            ),
-            P.collection(
-                "directive_labels",
-                "directive_label",
-                T.item((e: Parseable) =>
-                    parseDirectiveLabel(
-                        Array.isArray(e) && e[0] == "directive_label"
-                            ? ["netclass_flag", ...e.slice(1)]
-                            : e,
-                    ),
-                ),
-            ),
-
-            P.collection("symbols", "symbol", T.item(parseSchematicSymbol)),
-
-            P.collection("drawings", "polyline", T.item(parsePolyline)),
-            P.collection("drawings", "rectangle", T.item(parseRectangle)),
-            P.collection("drawings", "arc", T.item(parseArc)),
-            P.collection("drawings", "text", T.item(parseText)),
-            P.collection("drawings", "bezier", T.item(parseBezier)),
-            P.collection("drawings", "text_box", T.item(parseTextBox)),
-            P.collection("drawings", "circle", T.item(parseCircle)),
-
-            P.collection("images", "image", T.item(parseImage)),
-            P.collection("tables", "table", T.item(parseTable)),
-            P.item("sheet_instances", parseSheetInstances),
-            P.item("symbol_instances", parseSymbolInstances),
-            P.collection("sheets", "sheet", T.item(parseSchematicSheet)),
-        ) as unknown as S.I_KicadSch;
-        if (want_breakdown) {
-            const t2 = performance.now();
-            ecadPerfLog(
-                `SCH breakdown  ${(text.length / 1_048_576).toFixed(1)}MB  listify=${(t1 - t0).toFixed(0)}ms  parse_expr=${(t2 - t1).toFixed(0)}ms`,
-            );
-        }
-        return result;
+        return parse_with(root, SCHEMATIC_SCHEMA) as unknown as S.I_KicadSch;
     }
 
     public save(schematic: S.I_KicadSch): string {

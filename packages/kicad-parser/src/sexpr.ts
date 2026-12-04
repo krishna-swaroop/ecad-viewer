@@ -80,14 +80,20 @@ export const T = {
         };
     },
     object(start: any, ...defs: PropertyDefinition[]): TypeProcessor {
+        const cached = new Map<string, CompiledSchema>();
         return (obj: Obj, name: string, e: ListOrAtom) => {
             let existing = {};
             if (start !== null) {
                 existing = obj[name] ?? start ?? {};
             }
+            let schema = cached.get(name);
+            if (!schema) {
+                schema = compile_schema(P.start(name), ...defs);
+                cached.set(name, schema);
+            }
             return {
                 ...existing,
-                ...parse_expr(e as List, P.start(name), ...defs),
+                ...parse_with(e as List, schema),
             };
         };
     },
@@ -309,30 +315,19 @@ function log_unmatched(): void {
     // intentionally empty — see doc comment above
 }
 
-function as_array<T>(v: T | T[]): T[] {
-    if (Array.isArray(v)) {
-        return v;
-    } else {
-        return [v];
-    }
+export interface CompiledSchema {
+    start_name: string | string[] | null;
+    defs_map: Map<string | number, PropertyDefinition>;
 }
 
-export function parse_expr(expr: string | List, ...defs: PropertyDefinition[]) {
-    if (is_string(expr)) {
-        expr = listify(expr);
-        if (expr.length == 1 && Array.isArray(expr[0])) {
-            expr = expr[0];
-        }
-    }
-
-    const defs_map = new Map();
-
-    let start_def;
+export function compile_schema(...defs: PropertyDefinition[]): CompiledSchema {
+    const defs_map = new Map<string | number, PropertyDefinition>();
+    let start_name: string | string[] | null = null;
     let n = 0;
 
     for (const def of defs) {
         if (def.kind == Kind.start) {
-            start_def = def;
+            start_name = def.name;
         } else if (def.kind == Kind.positional) {
             defs_map.set(n, def);
             n++;
@@ -343,41 +338,61 @@ export function parse_expr(expr: string | List, ...defs: PropertyDefinition[]) {
         }
     }
 
-    if (start_def) {
-        const acceptable_start_strings = as_array(start_def.name);
-        const first = (expr as any).at(0) as string;
+    return { start_name, defs_map };
+}
 
-        if (!acceptable_start_strings.includes(first)) {
+export function parse_with(expr: string | List, schema: CompiledSchema) {
+    if (is_string(expr)) {
+        expr = listify(expr);
+        if (expr.length == 1 && Array.isArray(expr[0])) {
+            expr = expr[0];
+        }
+    }
+
+    let start_idx = 0;
+    const { start_name, defs_map } = schema;
+
+    if (start_name !== null) {
+        const first = (expr as any)[0] as string;
+        const ok =
+            typeof start_name === "string"
+                ? first === start_name
+                : start_name.includes(first);
+        if (!ok) {
             throw new Error(
-                `Expression must start with ${start_def.name} found ${first} in ${expr}`,
+                `Expression must start with ${start_name} found ${first} in ${expr}`,
             );
         }
-
-        expr = expr.slice(1);
+        start_idx = 1;
     }
 
     const out: Record<string, any> = {};
+    let n = 0;
+    const len = expr.length;
 
-    n = 0;
-    for (const element of expr) {
-        let def: PropertyDefinition | null = null;
+    for (let i = start_idx; i < len; i++) {
+        const element = expr[i]!;
+        let def: PropertyDefinition | undefined;
 
-        if (is_string(element)) {
+        if (typeof element === "string") {
             def = defs_map.get(element);
-        }
-
-        if (!def && (is_string(element) || is_number(element))) {
+            if (!def) {
+                def = defs_map.get(n);
+                if (!def) {
+                    log_unmatched();
+                    continue;
+                }
+                n++;
+            }
+        } else if (typeof element === "number") {
             def = defs_map.get(n);
             if (!def) {
-                // NOTE: deliberately no log call here. See log_unmatched().
                 log_unmatched();
                 continue;
             }
             n++;
-        }
-
-        if (!def && Array.isArray(element)) {
-            def = defs_map.get(element[0]);
+        } else if (Array.isArray(element)) {
+            def = defs_map.get(element[0] as string);
         }
 
         if (!def) {
@@ -390,6 +405,10 @@ export function parse_expr(expr: string | List, ...defs: PropertyDefinition[]) {
     }
 
     return out;
+}
+
+export function parse_expr(expr: string | List, ...defs: PropertyDefinition[]) {
+    return parse_with(expr, compile_schema(...defs));
 }
 
 export function parse_expr_partial(
