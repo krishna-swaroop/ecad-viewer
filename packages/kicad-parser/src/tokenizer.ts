@@ -799,7 +799,12 @@ export function scan_sexpr_children(
         }
         if (i >= endIdx) break;
         if (c === CC_CLOSE) {
-            return true;
+            // Ensure no trailing non-whitespace tokens follow the closing ')';
+            // malformed files with a premature extra ')' fall back to listify
+            // so error reporting matches legacy behavior instead of truncating.
+            i++;
+            while (i < endIdx && is_ws_code(src.charCodeAt(i))) i++;
+            return i >= endIdx;
         }
         if (c === CC_OPEN) {
             const childStart = i;

@@ -44,11 +44,30 @@ export function parseAt(expr: Parseable): I_At {
             else if (posIndex === 1) y = el;
             else if (posIndex === 2) rotation = el;
             posIndex++;
-        } else if (el === "unlocked") {
-            unlocked = true;
-        } else if (Array.isArray(el) && el[0] === "position") {
-            x = el[1] || 0;
-            y = el[2] || 0;
+        } else if (typeof el === "string") {
+            if (el === "unlocked") {
+                unlocked = true;
+            } else {
+                // Match parse_with's positional consumption semantics: an
+                // unrecognized string token (e.g. a scientific-notation number
+                // degraded to an atom by the tokenizer) still consumes its
+                // positional slot with T.number -> undefined (default 0).
+                posIndex++;
+            }
+        } else if (Array.isArray(el)) {
+            if (el[0] === "position") {
+                x = el[1] || 0;
+                y = el[2] || 0;
+            } else if (el[0] === "unlocked") {
+                unlocked =
+                    el.length === 1
+                        ? true
+                        : el[1] === "false" || el[1] === "no"
+                          ? false
+                          : el[1] === "true" || el[1] === "yes"
+                            ? true
+                            : Boolean(el[1]);
+            }
         }
     }
     return {
