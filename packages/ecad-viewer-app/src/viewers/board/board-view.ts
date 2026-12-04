@@ -92,7 +92,7 @@ export function render_board_view(
     const ctx = target.getContext("2d");
     if (!gl || !ctx || !host.layers || gl.isContextLost()) return false;
 
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const css_w = target.clientWidth;
     const css_h = target.clientHeight;
     if (css_w <= 0 || css_h <= 0) return false;

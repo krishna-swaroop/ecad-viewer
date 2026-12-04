@@ -761,6 +761,7 @@ export class BoardViewer extends DocumentViewer<
     #spatial_grid_cols = 1;
     #spatial_grid_rows = 1;
     #spatial_overflow: BoardInteractiveItem[] = [];
+    #spatial_order = new WeakMap<BoardInteractiveItem, number>();
 
     #net_info: Map<number, NetProperty>;
 
@@ -1159,12 +1160,16 @@ export class BoardViewer extends DocumentViewer<
         this.#spatial_grid_rows = rows;
         const grid = new Map<number, BoardInteractiveItem[]>();
 
-        // Insert items in strict Depth order (START .. END-1) so cell buckets
-        // preserve the exact picking precedence of the original linear scan.
+        // Insert items in strict Depth + insertion order (START .. END-1) and
+        // record each item's global rank so bucket vs overflow ties preserve
+        // the exact picking precedence of the original linear scan.
+        const order = new WeakMap<BoardInteractiveItem, number>();
+        let nextOrder = 0;
         for (let k = Depth.START; k < Depth.END; k++) {
             const list = this.#interactive.get(k);
             if (!list) continue;
             for (const e of list) {
+                order.set(e, nextOrder++);
                 const bb = e.bbox;
                 if (!bb || !bb.valid) {
                     this.#spatial_overflow.push(e);
@@ -1207,6 +1212,7 @@ export class BoardViewer extends DocumentViewer<
                 }
             }
         }
+        this.#spatial_order = order;
         this.#spatial_grid = grid;
     }
 
@@ -1229,6 +1235,7 @@ export class BoardViewer extends DocumentViewer<
                 (pos.y - this.#spatial_grid_origin_y) / this.#spatial_grid_cell,
             );
             let best: BoardInteractiveItem | null = null;
+            let best_order = Number.POSITIVE_INFINITY;
             if (
                 c >= 0 &&
                 c < this.#spatial_grid_cols &&
@@ -1240,15 +1247,22 @@ export class BoardViewer extends DocumentViewer<
                     for (const e of bucket) {
                         if (e.contains(pos) && is_item_visible(e)) {
                             best = e;
+                            best_order =
+                                this.#spatial_order.get(e) ??
+                                Number.POSITIVE_INFINITY;
                             break;
                         }
                     }
                 }
             }
             for (const e of this.#spatial_overflow) {
-                if (best && e.depth >= best.depth) continue;
+                const e_order =
+                    this.#spatial_order.get(e) ?? Number.POSITIVE_INFINITY;
+                if (e_order >= best_order) break;
                 if (e.contains(pos) && is_item_visible(e)) {
                     best = e;
+                    best_order = e_order;
+                    break;
                 }
             }
             return best;
