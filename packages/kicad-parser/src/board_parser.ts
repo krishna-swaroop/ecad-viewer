@@ -21,7 +21,13 @@ import {
     parseStroke,
     parseTitleBlock,
 } from "./common";
-import { listify, type List } from "./tokenizer";
+import {
+    listify,
+    listify_range,
+    release_pts_scratch,
+    scan_sexpr_children,
+    type List,
+} from "./tokenizer";
 import { ecadPerfLog, isEcadPerfLogEnabled } from "./perf_log";
 
 function parseLayer(expr: Parseable): B.I_Layer {
@@ -252,6 +258,15 @@ function parse_poly_Arc(expr: Parseable) {
     return parseArc(expr, "arc");
 }
 
+function unpackCoordsToVec2(coords: Float64Array): { x: number; y: number }[] {
+    const n = coords.length >> 1;
+    const out = new Array<{ x: number; y: number }>(n);
+    for (let i = 0; i < n; i++) {
+        out[i] = { x: coords[i * 2]!, y: coords[i * 2 + 1]! };
+    }
+    return out;
+}
+
 const POLY_PTS_SCHEMA = compile_schema(
     P.start("pts"),
     P.collection("items", "xy", T.vec2),
@@ -269,6 +284,13 @@ function getPolySchema(start: string): CompiledSchema {
             P.pair("uuid", T.string),
             P.atom("locked"),
             P.expr("pts", (obj, name, expr) => {
+                if (
+                    Array.isArray(expr) &&
+                    expr.length === 2 &&
+                    (expr[1] as unknown) instanceof Float64Array
+                ) {
+                    return unpackCoordsToVec2(expr[1] as unknown as Float64Array);
+                }
                 const parsed = parse_with(expr as List, POLY_PTS_SCHEMA);
                 return (parsed as { items: any[] })?.["items"];
             }),
@@ -302,7 +324,16 @@ function parseCurve(expr: Parseable, start: string): B.I_Curve {
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
         P.atom("locked"),
-        P.list("pts", T.vec2),
+        P.expr("pts", (_obj, _name, e) => {
+            if (
+                Array.isArray(e) &&
+                e.length === 2 &&
+                (e[1] as unknown) instanceof Float64Array
+            ) {
+                return unpackCoordsToVec2(e[1] as unknown as Float64Array);
+            }
+            return (e as List[]).slice(1).map((n) => T.vec2(_obj, _name, n));
+        }),
         P.pair("width", T.number),
         P.item("stroke", parseStroke),
     ) as unknown as B.I_Curve;
@@ -329,6 +360,13 @@ const FILLED_POLYGON_SCHEMA = compile_schema(
     P.atom("locked"),
     P.expr("pts", (obj, _name, ptsExpr) => {
         if (Array.isArray(ptsExpr) && ptsExpr[0] === "pts") {
+            if (
+                ptsExpr.length === 2 &&
+                (ptsExpr[1] as unknown) instanceof Float64Array
+            ) {
+                obj["coords"] = ptsExpr[1];
+                return [];
+            }
             let xyCount = 0;
             let hasArc = false;
             for (let i = 1; i < ptsExpr.length; i++) {
@@ -472,6 +510,13 @@ function parseDimension(expr: Parseable): B.I_Dimension {
         P.pair("tstamp", T.string),
         P.pair("uuid", T.string),
         P.collection("pts", "pts", (obj, name, e) => {
+            if (
+                Array.isArray(e) &&
+                e.length === 2 &&
+                (e[1] as unknown) instanceof Float64Array
+            ) {
+                return unpackCoordsToVec2(e[1] as unknown as Float64Array);
+            }
             return parse_expr(e as any, P.collection("points", "xy", T.vec2))[
                 "points"
             ];
@@ -634,86 +679,123 @@ function parsePropertyKicad8(expr: Parseable): B.I_Property_Kicad_8 {
     ) as unknown as B.I_Property_Kicad_8;
 }
 
-function parseZoneFill(expr: Parseable): B.I_ZoneFill {
-    return parse_expr(
-        expr,
-        P.start("fill"),
-        P.positional("fill", T.boolean),
-        P.pair("mode", T.string),
-        P.pair("thermal_gap", T.number),
-        P.pair("thermal_bridge_width", T.number),
-        P.object(
-            "smoothing",
-            {},
-            P.start("smoothing"),
-            P.positional("style", T.string),
-            P.pair("radius", T.number),
-        ),
+const ZONE_FILL_SCHEMA = compile_schema(
+    P.start("fill"),
+    P.positional("fill", T.boolean),
+    P.pair("mode", T.string),
+    P.pair("thermal_gap", T.number),
+    P.pair("thermal_bridge_width", T.number),
+    P.object(
+        "smoothing",
+        {},
+        P.start("smoothing"),
+        P.positional("style", T.string),
         P.pair("radius", T.number),
-        P.pair("island_removal_mode", T.number),
-        P.pair("island_area_min", T.number),
-        P.pair("hatch_thickness", T.number),
-        P.pair("hatch_gap", T.number),
-        P.pair("hatch_orientation", T.number),
-        P.pair("hatch_smoothing_level", T.number),
-        P.pair("hatch_smoothing_value", T.number),
-        P.pair("hatch_border_algorithm", T.string),
-        P.pair("hatch_min_hole_area", T.number),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_ZoneFill;
+    ),
+    P.pair("radius", T.number),
+    P.pair("island_removal_mode", T.number),
+    P.pair("island_area_min", T.number),
+    P.pair("hatch_thickness", T.number),
+    P.pair("hatch_gap", T.number),
+    P.pair("hatch_orientation", T.number),
+    P.pair("hatch_smoothing_level", T.number),
+    P.pair("hatch_smoothing_value", T.number),
+    P.pair("hatch_border_algorithm", T.string),
+    P.pair("hatch_min_hole_area", T.number),
+    P.pair("uuid", T.string),
+);
+
+function parseZoneFill(expr: Parseable): B.I_ZoneFill {
+    return parse_with(expr, ZONE_FILL_SCHEMA) as unknown as B.I_ZoneFill;
 }
+
+const ZONE_KEEPOUT_SCHEMA = compile_schema(
+    P.start("keepout"),
+    P.pair("tracks", T.string),
+    P.pair("vias", T.string),
+    P.pair("pads", T.string),
+    P.pair("copperpour", T.string),
+    P.pair("footprints", T.string),
+    P.pair("uuid", T.string),
+);
 
 function parseZoneKeepout(expr: Parseable): B.I_ZoneKeepout {
-    return parse_expr(
-        expr,
-        P.start("keepout"),
-        P.pair("tracks", T.string),
-        P.pair("vias", T.string),
-        P.pair("pads", T.string),
-        P.pair("copperpour", T.string),
-        P.pair("footprints", T.string),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_ZoneKeepout;
+    return parse_with(expr, ZONE_KEEPOUT_SCHEMA) as unknown as B.I_ZoneKeepout;
 }
 
+const ZONE_SCHEMA = compile_schema(
+    P.start("zone"),
+    P.atom("locked"),
+    P.pair("net", T.net),
+    P.pair("net_name", T.string),
+    P.pair("name", T.string),
+    P.pair("layer", T.string),
+    P.list("layers", T.string),
+    P.object(
+        "hatch",
+        {},
+        P.start("hatch"),
+        P.positional("style", T.string),
+        P.positional("pitch", T.number),
+    ),
+    P.pair("priority", T.number),
+    P.object(
+        "connect_pads",
+        {},
+        P.start("connect_pads"),
+        P.positional("type", T.string),
+        P.pair("clearance", T.number),
+    ),
+    P.pair("min_thickness", T.number),
+    P.pair("filled_areas_thickness", T.boolean),
+    P.item("keepout", parseZoneKeepout),
+    P.item("fill", parseZoneFill),
+    P.collection("polygons", "polygon", T.item(parse_polygon)),
+    P.collection(
+        "filled_polygons",
+        "filled_polygon",
+        T.item(parse_filled_polygon),
+    ),
+    P.pair("tstamp", T.string),
+    P.pair("uuid", T.string),
+);
+
 function parseZone(expr: Parseable): B.I_Zone {
-    return parse_expr(
-        expr,
-        P.start("zone"),
-        P.atom("locked"),
-        P.pair("net", T.net),
-        P.pair("net_name", T.string),
-        P.pair("name", T.string),
-        P.pair("layer", T.string),
-        P.list("layers", T.string),
-        P.object(
-            "hatch",
-            {},
-            P.start("hatch"),
-            P.positional("style", T.string),
-            P.positional("pitch", T.number),
-        ),
-        P.pair("priority", T.number),
-        P.object(
-            "connect_pads",
-            {},
-            P.start("connect_pads"),
-            P.positional("type", T.string),
-            P.pair("clearance", T.number),
-        ),
-        P.pair("min_thickness", T.number),
-        P.pair("filled_areas_thickness", T.boolean),
-        P.item("keepout", parseZoneKeepout),
-        P.item("fill", parseZoneFill),
-        P.collection("polygons", "polygon", T.item(parse_polygon)),
-        P.collection(
-            "filled_polygons",
-            "filled_polygon",
-            T.item(parse_filled_polygon),
-        ),
-        P.pair("tstamp", T.string),
-        P.pair("uuid", T.string),
-    ) as unknown as B.I_Zone;
+    return parse_with(expr, ZONE_SCHEMA) as unknown as B.I_Zone;
+}
+
+function parseZoneStreamed(
+    src: string,
+    start: number,
+    end: number,
+): B.I_Zone {
+    const out: Record<string, any> = {};
+    const defs = ZONE_SCHEMA.defs_map;
+    const ok = scan_sexpr_children(
+        src,
+        start,
+        end,
+        "zone",
+        (tag, cStart, cEnd) => {
+            const def = defs.get(tag);
+            if (!def) return;
+            const child = listify_range(src, cStart, cEnd, true)[0];
+            if (child !== undefined) {
+                out[def.name] = def.fn(out, def.name, child);
+            }
+        },
+        (scalar) => {
+            if (typeof scalar === "string") {
+                const def = defs.get(scalar);
+                if (def) out[def.name] = def.fn(out, def.name, scalar);
+            }
+        },
+    );
+    if (!ok) {
+        const expr = listify_range(src, start, end, true)[0] as List;
+        return parseZone(expr);
+    }
+    return out as unknown as B.I_Zone;
 }
 
 /**
@@ -898,6 +980,50 @@ function parseGroup(expr: Parseable): B.I_Group {
     ) as unknown as B.I_Group;
 }
 
+const BOARD_SCHEMA = compile_schema(
+    P.start("kicad_pcb"),
+    P.pair("version", T.number),
+    P.pair("generator", T.string),
+    P.pair("embedded_fonts", T.boolean),
+    P.pair("generator_version", T.string),
+    P.object(
+        "general",
+        {},
+        P.start("general"),
+        P.pair("thickness", T.number),
+        P.atom("legacy_teardrops"),
+    ),
+    P.item("paper", parsePaper),
+    P.item("title_block", parseTitleBlock),
+    P.item("setup", parseSetup),
+    // `P.dict` has already taken the key from the expression and
+    // passes the value here. Treating that value as the expression
+    // again indexed into the string: `(property "VERSION" "1.4.0")`
+    // parsed to `"4"`, so a board's text variables resolved to a
+    // single character of themselves.
+    P.dict("properties", "property", T.string),
+    P.list("layers", T.item(parseLayer)),
+    P.collection("nets", "net", T.item(parseNet)),
+    P.expr("variants", (obj: Record<string, any>, name: string, e: unknown) =>
+        (e as any[]).slice(1).map((entry) => parseBoardVariant(entry)),
+    ),
+    P.collection("footprints", "footprint", T.item(parseFootprint)),
+    P.collection("footprints", "module", T.item(parseFootprint)), // Support legacy module
+    P.collection("zones", "zone", T.item(parseZone)),
+    P.collection("segments", "segment", T.item(parseLineSegment)),
+    P.collection("segments", "arc", T.item(parseArcSegment)),
+    P.collection("vias", "via", T.item(parseVia)),
+    P.collection("drawings", "gr_line", T.item(parse_gr_Line)),
+    P.collection("drawings", "gr_circle", T.item(parse_gr_Circle)),
+    P.collection("drawings", "gr_arc", T.item(parse_gr_Arc)),
+    P.collection("drawings", "gr_poly", T.item(parse_gr_poly)),
+    P.collection("drawings", "gr_rect", T.item(parse_gr_Rect)),
+    P.collection("drawings", "gr_curve", T.item(parse_gr_curve)),
+    P.collection("drawings", "gr_text", T.item(parseGrText)),
+    P.collection("drawings", "dimension", T.item(parseDimension)),
+    P.collection("groups", "group", T.item(parseGroup)),
+);
+
 export class BoardParser {
     /**
      * Parse a `.kicad_mod` file into one footprint.
@@ -917,63 +1043,51 @@ export class BoardParser {
         const want_breakdown =
             isEcadPerfLogEnabled() && text.length > 1_000_000;
         const t0 = want_breakdown ? performance.now() : 0;
-        const expr = listify(text); // Tokenize and listify here
-        const t1 = want_breakdown ? performance.now() : 0;
-        // Need to handle if listify returns a list of expressions or a single root expression.
-        // Typically kicad_pcb is the single root.
+
+        // Stream top-level `(kicad_pcb ...)` children one at a time so we never
+        // hold a full multi-hundred-MB intermediate S-expr AST in RAM, and skip
+        // unreferenced top-level blocks (e.g. KiCad 9 `(embedded_files ...)`
+        // base64 blobs) in O(1) memory.
+        const out: Record<string, any> = {};
+        const defs = BOARD_SCHEMA.defs_map;
+        try {
+            const streamed = scan_sexpr_children(
+                text,
+                0,
+                text.length,
+                "kicad_pcb",
+                (tag, cStart, cEnd) => {
+                    if (tag === "zone") {
+                        const list = out["zones"] ?? [];
+                        list.push(parseZoneStreamed(text, cStart, cEnd));
+                        out["zones"] = list;
+                        return;
+                    }
+                    const def = defs.get(tag);
+                    if (!def) return; // skips embedded_files & unknown blocks with 0 allocs
+                    const child = listify_range(text, cStart, cEnd, true)[0];
+                    if (child !== undefined) {
+                        out[def.name] = def.fn(out, def.name, child);
+                    }
+                },
+            );
+            if (streamed) {
+                if (want_breakdown) {
+                    const t1 = performance.now();
+                    ecadPerfLog(
+                        `PCB streamed  ${(text.length / 1_048_576).toFixed(1)}MB  total=${(t1 - t0).toFixed(0)}ms`,
+                    );
+                }
+                return out as unknown as B.I_KicadPCB;
+            }
+        } finally {
+            release_pts_scratch();
+        }
+
+        // Fallback for non-standard/malformed inputs so error messages stay identical.
+        const expr = listify(text);
         const root =
             expr.length === 1 && Array.isArray(expr[0]) ? expr[0] : expr;
-
-        const result = parse_expr(
-            root,
-            P.start("kicad_pcb"),
-            P.pair("version", T.number),
-            P.pair("generator", T.string),
-            P.pair("embedded_fonts", T.boolean),
-            P.pair("generator_version", T.string),
-            P.object(
-                "general",
-                {},
-                P.start("general"),
-                P.pair("thickness", T.number),
-                P.atom("legacy_teardrops"),
-            ),
-            P.item("paper", parsePaper),
-            P.item("title_block", parseTitleBlock),
-            P.item("setup", parseSetup),
-            // `P.dict` has already taken the key from the expression and
-            // passes the value here. Treating that value as the expression
-            // again indexed into the string: `(property "VERSION" "1.4.0")`
-            // parsed to `"4"`, so a board's text variables resolved to a
-            // single character of themselves.
-            P.dict("properties", "property", T.string),
-            P.list("layers", T.item(parseLayer)),
-            P.collection("nets", "net", T.item(parseNet)),
-            P.expr("variants", (obj: Record<string, any>, name: string, e: unknown) =>
-                (e as any[]).slice(1).map((entry) => parseBoardVariant(entry)),
-            ),
-            P.collection("footprints", "footprint", T.item(parseFootprint)),
-            P.collection("footprints", "module", T.item(parseFootprint)), // Support legacy module
-            P.collection("zones", "zone", T.item(parseZone)),
-            P.collection("segments", "segment", T.item(parseLineSegment)),
-            P.collection("segments", "arc", T.item(parseArcSegment)),
-            P.collection("vias", "via", T.item(parseVia)),
-            P.collection("drawings", "gr_line", T.item(parse_gr_Line)),
-            P.collection("drawings", "gr_circle", T.item(parse_gr_Circle)),
-            P.collection("drawings", "gr_arc", T.item(parse_gr_Arc)),
-            P.collection("drawings", "gr_poly", T.item(parse_gr_poly)),
-            P.collection("drawings", "gr_rect", T.item(parse_gr_Rect)),
-            P.collection("drawings", "gr_curve", T.item(parse_gr_curve)),
-            P.collection("drawings", "gr_text", T.item(parseGrText)),
-            P.collection("drawings", "dimension", T.item(parseDimension)),
-            P.collection("groups", "group", T.item(parseGroup)),
-        ) as unknown as B.I_KicadPCB;
-        if (want_breakdown) {
-            const t2 = performance.now();
-            ecadPerfLog(
-                `PCB breakdown  ${(text.length / 1_048_576).toFixed(1)}MB  listify=${(t1 - t0).toFixed(0)}ms  parse_expr=${(t2 - t1).toFixed(0)}ms`,
-            );
-        }
-        return result;
+        return parse_with(root, BOARD_SCHEMA) as unknown as B.I_KicadPCB;
     }
 }

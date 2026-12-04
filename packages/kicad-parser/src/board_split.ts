@@ -53,6 +53,13 @@ const HEADER = new Set([
     "variants",
 ]);
 
+/**
+ * Top-level items ignored by BoardParser and never rendered (e.g. KiCad 9
+ * base64-encoded STEP/font blobs inside `embedded_files`, which can be 15+ MB
+ * and previously skewed chunk 0 to 2x the size of other chunks).
+ */
+const SKIP = new Set(["embedded_files"]);
+
 /** The pod fields BULK items land in, merged by concatenation. */
 const BULK_FIELDS = [
     "footprints",
@@ -113,7 +120,9 @@ export function split_board_bytes(bytes: Uint8Array, k: number): Uint8Array[] {
     let bulk_bytes = 0;
     for (let i = 0; i < starts.length; i++) {
         const token = head_token(bytes, starts[i]!);
-        if (BULK.has(token)) {
+        if (SKIP.has(token)) {
+            continue;
+        } else if (BULK.has(token)) {
             bulk.push(i);
             bulk_bytes += ends[i]! - starts[i]!;
         } else if (HEADER.has(token)) {

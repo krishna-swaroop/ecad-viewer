@@ -132,12 +132,26 @@ type PerfAccum = {
 // (new + old, sch + pcb). Giving every Project its own pool spawns
 // N × workerCount workers that oversubscribe the CPU and make every parse
 // several times slower under contention.
+function max_worker_count_for_device(): number {
+    const cores = navigator.hardwareConcurrency ?? 4;
+    // Cap worker count on 4-8 GB laptops so multiple V8 worker isolates don't
+    // spike RAM during parallel parsing.
+    const memGb = (navigator as { deviceMemory?: number }).deviceMemory;
+    const ramCap =
+        typeof memGb === "number"
+            ? memGb <= 4
+                ? 2
+                : memGb <= 8
+                  ? 3
+                  : 4
+            : 4;
+    return Math.max(1, Math.min(cores, ramCap));
+}
+
 let _shared_pool: WorkerPool | undefined;
 function get_shared_pool(): WorkerPool {
     if (!_shared_pool) {
-        _shared_pool = new WorkerPool(
-            Math.min(navigator.hardwareConcurrency ?? 4, 6),
-        );
+        _shared_pool = new WorkerPool(max_worker_count_for_device());
     }
     return _shared_pool;
 }

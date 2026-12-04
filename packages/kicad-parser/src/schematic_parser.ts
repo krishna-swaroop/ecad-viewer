@@ -20,7 +20,12 @@ import {
     parseStroke,
     parseTitleBlock,
 } from "./common";
-import { listify, type List } from "./tokenizer";
+import {
+    listify,
+    listify_range,
+    scan_sexpr_children,
+    type List,
+} from "./tokenizer";
 import { serializeSchematic, serializeLibSymbol } from "./schematic_serializer";
 import { ecadPerfLog, isEcadPerfLogEnabled } from "./perf_log";
 
@@ -774,92 +779,135 @@ export {
     parseText,
     parseTextBox,
 };
+const SCHEMATIC_SCHEMA = compile_schema(
+    P.start("kicad_sch"),
+    P.pair("version", T.number),
+    P.pair("generator", T.string),
+    P.pair("generator_version", T.string),
+    P.pair("uuid", T.string),
+    P.item("paper", parsePaper),
+    P.pair("embedded_fonts", T.boolean),
+    P.item("title_block", parseTitleBlock),
+    // lib_symbols parsed as collection of symbols inside lib_symbols item
+    P.item("lib_symbols", (e) => {
+        const parsed = parse_expr(
+            e,
+            P.start("lib_symbols"),
+            P.collection("symbols", "symbol", T.item(parseLibSymbol)),
+        ) as any;
+        return parsed["symbols"] ?? [];
+    }),
+    P.collection("wires", "wire", T.item(parseWire)),
+    P.collection("buses", "bus", T.item(parseBus)),
+    P.collection("bus_entries", "bus_entry", T.item(parseBusEntry)),
+    P.collection("bus_aliases", "bus_alias", T.item(parseBusAlias)),
+    P.collection("junctions", "junction", T.item(parseJunction)),
+    P.collection("no_connects", "no_connect", T.item(parseNoConnect)),
+    P.collection("net_labels", "label", T.item(parseNetLabel)),
+    P.collection("global_labels", "global_label", T.item(parseGlobalLabel)),
+    P.collection(
+        "hierarchical_labels",
+        "hierarchical_label",
+        T.item(parseHierarchicalLabel),
+    ),
+    P.collection(
+        "directive_labels",
+        "netclass_flag",
+        T.item(parseDirectiveLabel),
+    ),
+    P.collection(
+        "directive_labels",
+        "directive_label",
+        T.item((e: Parseable) =>
+            parseDirectiveLabel(
+                Array.isArray(e) && e[0] == "directive_label"
+                    ? ["netclass_flag", ...e.slice(1)]
+                    : e,
+            ),
+        ),
+    ),
+
+    P.collection("symbols", "symbol", T.item(parseSchematicSymbol)),
+
+    P.collection("drawings", "polyline", T.item(parsePolyline)),
+    P.collection("drawings", "rectangle", T.item(parseRectangle)),
+    P.collection("drawings", "arc", T.item(parseArc)),
+    P.collection("drawings", "text", T.item(parseText)),
+    P.collection("drawings", "bezier", T.item(parseBezier)),
+    P.collection("drawings", "text_box", T.item(parseTextBox)),
+    P.collection("drawings", "circle", T.item(parseCircle)),
+
+    P.collection("images", "image", T.item(parseImage)),
+    P.collection("tables", "table", T.item(parseTable)),
+    P.item("sheet_instances", parseSheetInstances),
+    P.item("symbol_instances", parseSymbolInstances),
+    P.collection("sheets", "sheet", T.item(parseSchematicSheet)),
+);
+
 export class SchematicParser {
     public parse(text: string): S.I_KicadSch {
         const want_breakdown =
             isEcadPerfLogEnabled() && text.length > 1_000_000;
         const t0 = want_breakdown ? performance.now() : 0;
+
+        // Stream top-level `(kicad_sch ...)` children (and individual
+        // `(symbol ...)` entries inside `(lib_symbols ...)`) one at a time so
+        // peak heap never holds a full intermediate AST for multi-MB sheets.
+        const out: Record<string, any> = {};
+        const defs = SCHEMATIC_SCHEMA.defs_map;
+        const streamed = scan_sexpr_children(
+            text,
+            0,
+            text.length,
+            "kicad_sch",
+            (tag, cStart, cEnd) => {
+                if (tag === "lib_symbols") {
+                    const libSyms: S.I_LibSymbol[] = [];
+                    const ok = scan_sexpr_children(
+                        text,
+                        cStart,
+                        cEnd,
+                        "lib_symbols",
+                        (sTag, sStart, sEnd) => {
+                            if (sTag !== "symbol") return;
+                            const symExpr = listify_range(
+                                text,
+                                sStart,
+                                sEnd,
+                                false,
+                            )[0];
+                            if (Array.isArray(symExpr)) {
+                                libSyms.push(parseLibSymbol(symExpr));
+                            }
+                        },
+                    );
+                    if (ok) {
+                        out["lib_symbols"] = libSyms;
+                        return;
+                    }
+                }
+                const def = defs.get(tag);
+                if (!def) return;
+                const child = listify_range(text, cStart, cEnd, false)[0];
+                if (child !== undefined) {
+                    out[def.name] = def.fn(out, def.name, child);
+                }
+            },
+        );
+        if (streamed) {
+            if (want_breakdown) {
+                const t1 = performance.now();
+                ecadPerfLog(
+                    `SCH streamed  ${(text.length / 1_048_576).toFixed(1)}MB  total=${(t1 - t0).toFixed(0)}ms`,
+                );
+            }
+            return out as unknown as S.I_KicadSch;
+        }
+
         const expr = listify(text);
-        const t1 = want_breakdown ? performance.now() : 0;
         const root =
             expr.length === 1 && Array.isArray(expr[0]) ? expr[0] : expr;
-
-        const result = parse_expr(
-            root,
-            P.start("kicad_sch"),
-            P.pair("version", T.number),
-            P.pair("generator", T.string),
-            P.pair("generator_version", T.string),
-            P.pair("uuid", T.string),
-            P.item("paper", parsePaper),
-            P.pair("embedded_fonts", T.boolean),
-            P.item("title_block", parseTitleBlock),
-            // lib_symbols parsed as collection of symbols inside lib_symbols item
-            P.item("lib_symbols", (e) => {
-                const parsed = parse_expr(
-                    e,
-                    P.start("lib_symbols"),
-                    P.collection("symbols", "symbol", T.item(parseLibSymbol)),
-                ) as any;
-                return parsed["symbols"] ?? [];
-            }),
-            P.collection("wires", "wire", T.item(parseWire)),
-            P.collection("buses", "bus", T.item(parseBus)),
-            P.collection("bus_entries", "bus_entry", T.item(parseBusEntry)),
-            P.collection("bus_aliases", "bus_alias", T.item(parseBusAlias)),
-            P.collection("junctions", "junction", T.item(parseJunction)),
-            P.collection("no_connects", "no_connect", T.item(parseNoConnect)),
-            P.collection("net_labels", "label", T.item(parseNetLabel)),
-            P.collection(
-                "global_labels",
-                "global_label",
-                T.item(parseGlobalLabel),
-            ),
-            P.collection(
-                "hierarchical_labels",
-                "hierarchical_label",
-                T.item(parseHierarchicalLabel),
-            ),
-            P.collection(
-                "directive_labels",
-                "netclass_flag",
-                T.item(parseDirectiveLabel),
-            ),
-            P.collection(
-                "directive_labels",
-                "directive_label",
-                T.item((e: Parseable) =>
-                    parseDirectiveLabel(
-                        Array.isArray(e) && e[0] == "directive_label"
-                            ? ["netclass_flag", ...e.slice(1)]
-                            : e,
-                    ),
-                ),
-            ),
-
-            P.collection("symbols", "symbol", T.item(parseSchematicSymbol)),
-
-            P.collection("drawings", "polyline", T.item(parsePolyline)),
-            P.collection("drawings", "rectangle", T.item(parseRectangle)),
-            P.collection("drawings", "arc", T.item(parseArc)),
-            P.collection("drawings", "text", T.item(parseText)),
-            P.collection("drawings", "bezier", T.item(parseBezier)),
-            P.collection("drawings", "text_box", T.item(parseTextBox)),
-            P.collection("drawings", "circle", T.item(parseCircle)),
-
-            P.collection("images", "image", T.item(parseImage)),
-            P.collection("tables", "table", T.item(parseTable)),
-            P.item("sheet_instances", parseSheetInstances),
-            P.item("symbol_instances", parseSymbolInstances),
-            P.collection("sheets", "sheet", T.item(parseSchematicSheet)),
-        ) as unknown as S.I_KicadSch;
-        if (want_breakdown) {
-            const t2 = performance.now();
-            ecadPerfLog(
-                `SCH breakdown  ${(text.length / 1_048_576).toFixed(1)}MB  listify=${(t1 - t0).toFixed(0)}ms  parse_expr=${(t2 - t1).toFixed(0)}ms`,
-            );
-        }
-        return result;
+        return parse_with(root, SCHEMATIC_SCHEMA) as unknown as S.I_KicadSch;
     }
 
     public save(schematic: S.I_KicadSch): string {
