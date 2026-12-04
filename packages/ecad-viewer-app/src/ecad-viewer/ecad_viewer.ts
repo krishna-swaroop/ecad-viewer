@@ -999,6 +999,7 @@ export class ECadViewer extends KCUIElement implements InputContainer {
         if (!additions.length) return;
         for (const source of additions) this.#source_names.add(source.filename);
         await this.#add_files_to_project(additions);
+        this.#emit_view_state_change();
     }
 
     /**
@@ -2668,8 +2669,9 @@ export class ECadViewer extends KCUIElement implements InputContainer {
         entries: readonly SchematicNetclassMembers[],
     ): Promise<void> {
         await this.ready;
-        this.#project.set_schematic_netclasses(entries);
-        this.#restyle_schematics();
+        if (this.#project.set_schematic_netclasses(entries)) {
+            this.#restyle_schematics();
+        }
     }
 
     #restyle_schematics() {

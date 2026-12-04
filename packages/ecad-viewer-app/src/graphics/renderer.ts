@@ -146,11 +146,27 @@ export abstract class Renderer implements IDisposable {
      * Adds a bbox to the current bbox.
      */
     add_bbox(bb: BBox) {
-        if (!this.#current_bbox) {
+        const cur = this.#current_bbox;
+        if (!cur || !bb.valid) {
             return;
         }
-
-        this.#current_bbox = BBox.combine([this.#current_bbox, bb], bb.context);
+        if (!cur.valid) {
+            cur.x = bb.x;
+            cur.y = bb.y;
+            cur.w = bb.w;
+            cur.h = bb.h;
+            cur.context = bb.context;
+            return;
+        }
+        const x1 = Math.min(cur.x, bb.x);
+        const y1 = Math.min(cur.y, bb.y);
+        const x2 = Math.max(cur.x2, bb.x2);
+        const y2 = Math.max(cur.y2, bb.y2);
+        cur.x = x1;
+        cur.y = y1;
+        cur.w = x2 - x1;
+        cur.h = y2 - y1;
+        cur.context = bb.context;
     }
 
     /**
@@ -348,7 +364,11 @@ export abstract class Renderer implements IDisposable {
             line.color = this.color_transform(line.color);
         }
 
-        line.points = Array.from(this.state.matrix.transform_all(line.points));
+        if (!this.state.matrix.is_identity) {
+            line.points = Array.from(
+                this.state.matrix.transform_all(line.points),
+            );
+        }
 
         // Bounds are only tracked while a painter asked for them. The label
         // layers stroke thousands of lines per repaint and never do, so do
@@ -420,7 +440,9 @@ export abstract class Renderer implements IDisposable {
             return polygon;
         }
 
-        polygon.points = Array.from(matrix.transform_all(polygon.points));
+        if (!matrix.is_identity) {
+            polygon.points = Array.from(matrix.transform_all(polygon.points));
+        }
         // Precomputed triangles are in the polygon's own coordinates; under
         // any other transform they would land in the wrong place, so drop
         // them and let the tesselator triangulate the transformed points.

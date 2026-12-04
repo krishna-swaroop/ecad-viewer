@@ -964,6 +964,59 @@ export class SchematicPainter extends BaseSchematicPainter {
         }
     }
 
+    override paint_layer(layer: ViewLayer, time = false) {
+        if (layer.name !== LayerNames.interactive) {
+            return super.paint_layer(layer, time);
+        }
+        // `:Interactive` is never drawn (`visible = false`); it only supplies
+        // hit-test bounding boxes. Derive each item's bbox by combining the
+        // bboxes already recorded on the visible layers instead of re-painting
+        // every symbol, wire, pin, and text field through Canvas2D a second time.
+        const t0 = time ? performance.now() : 0;
+        const bboxes = new Map<unknown, BBox>();
+        const visible_layers: ViewLayer[] = [];
+        for (const other of this.layers.in_display_order()) {
+            if (other.name !== LayerNames.interactive && other.bboxes.size > 0) {
+                visible_layers.push(other);
+            }
+        }
+        for (const item of layer.items) {
+            if (item instanceof schematic_items.SchematicSheet) {
+                const bb = sheet_body_bbox(item).grow(3);
+                bb.context = item;
+                bboxes.set(item, bb);
+                continue;
+            }
+            let min_x = Infinity;
+            let min_y = Infinity;
+            let max_x = -Infinity;
+            let max_y = -Infinity;
+            let valid = false;
+            for (const other of visible_layers) {
+                const bb = other.bboxes.get(item);
+                if (bb && bb.valid) {
+                    if (bb.x < min_x) min_x = bb.x;
+                    if (bb.y < min_y) min_y = bb.y;
+                    if (bb.x2 > max_x) max_x = bb.x2;
+                    if (bb.y2 > max_y) max_y = bb.y2;
+                    valid = true;
+                }
+            }
+            const combined = valid
+                ? BBox.from_corners(min_x, min_y, max_x, max_y, item)
+                : new BBox(0, 0, 0, 0, item);
+            bboxes.set(item, combined);
+        }
+        layer.graphics = undefined;
+        layer.bboxes = bboxes;
+        if (!time) return;
+        return {
+            items: layer.items.length,
+            tessellate_ms: performance.now() - t0,
+            bbox_ms: 0,
+        };
+    }
+
     constructor(
         gfx: Renderer,
         layers: LayerSet,

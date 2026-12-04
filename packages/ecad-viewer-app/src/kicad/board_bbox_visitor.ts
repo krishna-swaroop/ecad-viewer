@@ -45,6 +45,7 @@ export interface BoardInteractiveItem extends Interactive {
     depth: number;
     net: number | null;
     item: BoardSelectable | null;
+    bbox: BBox;
     is_on_layer: (name: string) => boolean;
     /**
      * The item's actual layer membership. Unlike is_on_layer, which is
@@ -102,9 +103,23 @@ export interface BoardLine {
 
 export class LineInteractiveItem implements BoardInteractiveItem {
     #line: BoardLine;
+    #bbox?: BBox;
 
     get line() {
         return this.#line;
+    }
+
+    get bbox(): BBox {
+        if (!this.#bbox) {
+            const { start, end, width } = this.#line;
+            const half = width * 0.5;
+            const x1 = Math.min(start.x, end.x) - half;
+            const y1 = Math.min(start.y, end.y) - half;
+            const x2 = Math.max(start.x, end.x) + half;
+            const y2 = Math.max(start.y, end.y) + half;
+            this.#bbox = BBox.from_corners(x1, y1, x2, y2);
+        }
+        return this.#bbox;
     }
 
     is_on_layer(name: string) {
@@ -248,10 +263,8 @@ export class BoardBBoxVisitor extends BoardVisitorBase {
             });
             return;
         }
-        this.#net_info.set(track.net, {
-            routed_length: current.routed_length + track.routed_length,
-            layers: new Set([...current.layers, track.layer]),
-        });
+        current.routed_length += track.routed_length;
+        current.layers.add(track.layer);
     }
     protected override visitVia(via: Via) {
         this.interactive_items.push(
