@@ -1848,7 +1848,7 @@ export class Property_Kicad_8 {
     name: string;
     value: string;
     at: At;
-    layer: string;
+    layer: { name: string; knockout: boolean };
     unlocked = false;
     hide = false;
     effects = new Effects();
