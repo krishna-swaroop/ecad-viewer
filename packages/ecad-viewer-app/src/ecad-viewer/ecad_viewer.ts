@@ -777,6 +777,7 @@ export class ECadViewer extends KCUIElement implements InputContainer {
     } | null = null;
 
     #apply_viewport_insets(): void {
+        this.#inset_link?.set_safe_insets(this.#viewport_insets);
         this.#inset_link?.sync();
         // A reload may have replaced the board viewer under measure mode.
         if (this.#measure?.active) this.#measure.attach(this.#measure_viewer());
@@ -4424,7 +4425,11 @@ export class ECadViewer extends KCUIElement implements InputContainer {
                 this.#inset_link?.peer?.syncInsetMode?.(on);
                 this.#emit_inset_mode(on);
             },
+            insets_changed: () => {
+                this.#emit_insets_change();
+            },
         });
+        this.#inset_link.set_safe_insets(this.#viewport_insets);
         this.#inset_link.sync();
         return this.#inset_link;
     }
@@ -4443,11 +4448,17 @@ export class ECadViewer extends KCUIElement implements InputContainer {
     }
 
     /**
-     * Escape for insets: close the preview, else every inset. Returns
-     * whether anything closed, so a host can stop its own Escape there.
+     * Escape for insets: close the preview, else every inset, else leave
+     * inset mode (matching measure mode). Returns whether anything happened,
+     * so a host can stop its own Escape there.
      */
     public escapeInsets(): boolean {
-        return this.#inset_link?.session.escape() ?? false;
+        if (this.#inset_link?.session.escape()) return true;
+        if (this.insetMode) {
+            this.setInsetMode(false);
+            return true;
+        }
+        return false;
     }
 
     /** InsetPeer: the other element changed the mode. */
@@ -4462,6 +4473,20 @@ export class ECadViewer extends KCUIElement implements InputContainer {
         this.dispatchEvent(
             new CustomEvent("ecad-viewer:inset-mode", {
                 detail: { on },
+                bubbles: true,
+                composed: true,
+            }),
+        );
+    }
+
+    #emit_insets_change() {
+        this.dispatchEvent(
+            new CustomEvent("ecad-viewer:insets-change", {
+                detail: {
+                    count: this.insetCount,
+                    pinnedCount: this.pinnedInsetCount,
+                    previewActive: this.previewInsetActive,
+                },
                 bubbles: true,
                 composed: true,
             }),
@@ -4551,6 +4576,16 @@ export class ECadViewer extends KCUIElement implements InputContainer {
     /** Open insets on this element; for hosts and tests. */
     public get insetCount(): number {
         return this.#inset_link?.session.count ?? 0;
+    }
+
+    /** Pinned insets on this element; for hosts and tests. */
+    public get pinnedInsetCount(): number {
+        return this.#inset_link?.session.pinned_count ?? 0;
+    }
+
+    /** Whether an unpinned preview inset is currently showing. */
+    public get previewInsetActive(): boolean {
+        return Boolean(this.#inset_link?.session.preview);
     }
 
     #board_inset_provider: BoardInsetProvider | null = null;

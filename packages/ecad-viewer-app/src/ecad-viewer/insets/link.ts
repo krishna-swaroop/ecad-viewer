@@ -16,7 +16,7 @@ import {
 import type { Viewer } from "../../viewers/base/viewer";
 import type { InsetCamera } from "./camera";
 import type { InsetAction } from "./panel";
-import { InsetSession, type Inset } from "./session";
+import { InsetSession, type Inset, type SafeInsets } from "./session";
 import type {
     InsetHit,
     InsetKind,
@@ -41,6 +41,8 @@ export interface InsetLinkHost extends InsetPeer {
     source_viewers(): Partial<Record<InsetKind, Viewer | null>>;
     /** Inset mode changed here (key or API); the host tells its peer. */
     mode_changed?(on: boolean): void;
+    /** Open/pinned inset set changed. */
+    insets_changed?(): void;
 }
 
 export const HOVER_OPEN_DELAY_MS = 180;
@@ -56,10 +58,10 @@ type HoverDetail = Exclude<KiCanvasProbeDetail, { phase: "clear" }>;
 const is_virtual = (reference: string) =>
     !reference.trim() || reference.startsWith("#");
 
-/** Toolbar keys (IN-11). Shift only changes R's direction. */
+/** Toolbar keys (IN-11). Shift flips R's direction or resets view on Home. */
 function key_action(event: KeyboardEvent): InsetAction | null {
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    if (event.shiftKey && key !== "r") return null;
+    if (event.shiftKey && key !== "r" && key !== "Home") return null;
     switch (key) {
         case "r":
             return event.shiftKey ? "rotate-ccw" : "rotate-cw";
@@ -68,7 +70,7 @@ function key_action(event: KeyboardEvent): InsetAction | null {
         case "l":
             return "lens";
         case "Home":
-            return "refit";
+            return event.shiftKey ? "reset-view" : "refit";
         case "p":
             return "pin";
         case "t":
@@ -181,6 +183,7 @@ export class InsetLink {
     constructor(private readonly host: InsetLinkHost) {
         this.session.on_hit = (inset, hit) => this.#on_inset_hit(inset, hit);
         this.session.on_click = (inset) => this.#on_inset_click(inset);
+        this.session.on_change = () => this.host.insets_changed?.();
         for (const kind of ["pcb", "sch"] as const) {
             this.session.register(
                 new LazyProvider(
@@ -331,6 +334,11 @@ export class InsetLink {
     shown() {
         this.sync();
         this.session.refresh();
+    }
+
+    /** Keep new insets clear of host rails & floating canvas bars. */
+    set_safe_insets(insets: Partial<SafeInsets>) {
+        this.session.set_safe_insets(insets);
     }
 
     /** A source viewer's camera moved; leaders must follow. */
