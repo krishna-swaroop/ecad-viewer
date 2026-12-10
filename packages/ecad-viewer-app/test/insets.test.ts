@@ -472,6 +472,10 @@ suite("inset session", () => {
         );
         inset.panel.button("lens").click();
         expect(inset.panel.lens).to.equal(true);
+        // Lens snaps to a true square so the circle matches leader clamping.
+        expect(inset.panel.el.offsetWidth).to.equal(
+            inset.panel.el.offsetHeight,
+        );
         inset.camera.zoom *= 3;
         inset.camera.center = new Vec2(100, 100);
         inset.panel.button("refit").click();
@@ -479,6 +483,21 @@ suite("inset session", () => {
         const { w, h } = inset.canvas_size;
         expect(inset.camera.zoom).to.be.closeTo(Math.min(w, h) / 20, 1e-6);
         close_to(inset.camera.center, new Vec2(5, 5));
+        // Reset rotation chip clears rotation back to 0.
+        inset.panel.button("reset-rotation").click();
+        expect(inset.camera.rotation).to.equal(0);
+    });
+
+    test("safe_insets keeps newly opened insets clear of side rails", async () => {
+        session.set_safe_insets({ left: 260, right: 280, top: 0, bottom: 48 });
+        const inset = (await open("U1", {
+            preview: false,
+            source: fixed_source(new Vec2(100, 300)),
+        }))!;
+        expect(inset.panel.el.offsetLeft).to.be.at.least(268);
+        expect(
+            inset.panel.el.offsetLeft + inset.panel.el.offsetWidth,
+        ).to.be.at.most(host.clientWidth - 288);
     });
 
     test("the pin button shows the state and toggles it", async () => {
