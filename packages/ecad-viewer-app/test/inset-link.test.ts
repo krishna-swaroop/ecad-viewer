@@ -831,14 +831,14 @@ suite("inset elements before a peer", () => {
         }
     });
 
-    test("escapeInsets closes the preview first, then everything", async () => {
+    test("escapeInsets closes the preview, then pinned insets, then exits inset mode", async () => {
         const sch = await mount("esc.kicad_sch", SCHEMATIC);
         const pcb = await mount("esc.kicad_pcb", BOARD);
         try {
             sch.setInsetPeer(pcb);
             pcb.setInsetPeer(sch);
-            sch.setInsetMode(true);
             expect(sch.escapeInsets()).to.equal(false);
+            sch.setInsetMode(true);
             const viewer = inner(sch, "kc-schematic-app");
             const symbol = [...viewer.schematic!.symbols.values()][0]!;
             const pin = symbol.pins.find((p) => p.number === "1")!;
@@ -854,10 +854,19 @@ suite("inset elements before a peer", () => {
             viewer.on_hover(centre(box2));
             await wait(HOVER_OPEN_DELAY_MS + 100);
             expect(sch.insetCount).to.equal(2);
+            expect(sch.pinnedInsetCount).to.equal(1);
+            // 1st Esc: closes preview
             expect(sch.escapeInsets()).to.equal(true);
             expect(sch.insetCount).to.equal(1);
+            expect(sch.insetMode).to.equal(true);
+            // 2nd Esc: closes pinned insets
             expect(sch.escapeInsets()).to.equal(true);
             expect(sch.insetCount).to.equal(0);
+            expect(sch.insetMode).to.equal(true);
+            // 3rd Esc: exits inset mode
+            expect(sch.escapeInsets()).to.equal(true);
+            expect(sch.insetMode).to.equal(false);
+            // 4th Esc: nothing left
             expect(sch.escapeInsets()).to.equal(false);
         } finally {
             sch.setInsetPeer(null);

@@ -76,6 +76,13 @@ export interface OpenInsetRequest {
     size?: { w: number; h: number };
 }
 
+export interface SafeInsets {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+}
+
 export class Inset implements InsetSource {
     readonly children: Inset[] = [];
     pinned = false;
@@ -89,6 +96,7 @@ export class Inset implements InsetSource {
     hit: InsetHit | null = null;
     /** T was pressed while the 3D board loads: switch once it is ready. */
     want_3d = false;
+    #hinted_3d = false;
     readonly target_outline = document.createElementNS(SVG_NS, "polygon");
     readonly hover_outline = document.createElementNS(SVG_NS, "polygon");
     #dirty = true;
@@ -104,7 +112,9 @@ export class Inset implements InsetSource {
         readonly color: string,
         readonly panel: InsetPanel,
         readonly leader: SVGPathElement,
+        readonly leader_halo: SVGPathElement,
         readonly ring: SVGCircleElement,
+        readonly ring_halo: SVGCircleElement,
         readonly origin: SVGCircleElement,
         readonly camera: InsetCamera,
     ) {}
@@ -202,7 +212,22 @@ export class Inset implements InsetSource {
 
     rotate(delta: number) {
         this.camera.rotation += delta;
+        this.panel.rotation = this.camera.rotation;
         this.invalidate();
+    }
+
+    reset_rotation() {
+        this.camera.rotation = 0;
+        this.panel.rotation = 0;
+        this.invalidate();
+    }
+
+    reset_view() {
+        this.camera.rotation = 0;
+        this.panel.rotation = 0;
+        this.set_mirror(this.target.mirror);
+        if (this.camera.view3d) this.camera.tilt = DEFAULT_TILT;
+        this.fit();
     }
 
     set_mirror(value: boolean) {
@@ -244,6 +269,7 @@ export class Inset implements InsetSource {
         // board's clockwise turn on screen.
         const turn = dx * ORBIT_PER_PIXEL;
         this.camera.rotation += this.camera.mirror ? turn : -turn;
+        this.panel.rotation = this.camera.rotation;
         const tilt = (this.camera.tilt ?? DEFAULT_TILT) - dy * ORBIT_PER_PIXEL;
         this.camera.tilt = Math.min(MAX_TILT, Math.max(0, tilt));
         this.invalidate();
@@ -252,6 +278,7 @@ export class Inset implements InsetSource {
     /** Follow the 3D board's state: it became ready, failed or went away. */
     sync_3d() {
         const state = this.provider.state_3d?.() ?? null;
+        const was_3d = !!this.camera.view3d;
         if (this.want_3d && state === "ready") {
             this.want_3d = false;
             this.camera.view3d = true;
@@ -261,6 +288,10 @@ export class Inset implements InsetSource {
             if (state === "unavailable") this.panel.notice("3D unavailable");
         }
         if (this.camera.view3d && state !== "ready") this.camera.view3d = false;
+        if (this.camera.view3d && !was_3d && !this.#hinted_3d) {
+            this.#hinted_3d = true;
+            this.panel.notice("Drag to orbit · Shift-drag to pan", 2600);
+        }
         this.panel.view3d = {
             offered: state !== null && !this.missing,
             on: !!this.camera.view3d,
@@ -304,6 +335,7 @@ export class InsetSession {
     #clock = 0;
     #frame: number | null = null;
     #key_listening = false;
+    #safe_insets: SafeInsets = { left: 0, right: 0, top: 0, bottom: 0 };
 
     /**
      * Chained insets (M5): the pin or pad under the pointer inside an inset
@@ -313,6 +345,8 @@ export class InsetSession {
      */
     on_hit: ((inset: Inset, hit: InsetHit | null) => void) | null = null;
     on_click: ((inset: Inset) => boolean) | null = null;
+    /** Insets opened, pinned, unpinned or closed. */
+    on_change: (() => void) | null = null;
 
     constructor() {
         this.#root = document.createElement("div");
@@ -336,8 +370,22 @@ export class InsetSession {
         return this.#insets.length;
     }
 
+    get pinned_count() {
+        return this.#insets.filter((i) => i.pinned).length;
+    }
+
     get preview(): Inset | null {
         return this.#preview;
+    }
+
+    /** Host-owned safe area (side rails & floating bars) kept clear on open. */
+    set_safe_insets(insets: Partial<SafeInsets>) {
+        this.#safe_insets = {
+            left: Math.max(0, insets.left ?? 0),
+            right: Math.max(0, insets.right ?? 0),
+            top: Math.max(0, insets.top ?? 0),
+            bottom: Math.max(0, insets.bottom ?? 0),
+        };
     }
 
     /** The inset under the pointer; toolbar keys act on it. */
@@ -469,6 +517,7 @@ export class InsetSession {
                 if (on) inset.used = ++this.#clock;
                 if (on) this.#hovered = inset;
                 else if (this.#hovered === inset) this.#hovered = null;
+                this.#sync_chain_hover();
             },
         });
         panel.title = {
@@ -481,21 +530,38 @@ export class InsetSession {
         panel.side = shown.side;
         panel.mirrored = shown.mirror;
         panel.preview = preview;
+        panel.status = loading
+            ? request.kind === "pcb"
+                ? "Loading PCB…"
+                : "Loading schematic…"
+            : missing
+              ? request.kind === "pcb"
+                  ? "Not placed on PCB"
+                  : "Not found in schematic"
+              : null;
         panel.el.classList.toggle("missing", missing);
         panel.el.classList.toggle("loading", loading);
 
+        const leader_halo = document.createElementNS(SVG_NS, "path");
+        leader_halo.classList.add("inset-leader-halo");
         const leader = document.createElementNS(SVG_NS, "path");
+        leader.classList.add("inset-leader");
         leader.setAttribute("fill", "none");
         leader.setAttribute("stroke", color);
-        leader.setAttribute("stroke-width", "2");
+        leader.setAttribute("stroke-width", "1.75");
         leader.setAttribute("stroke-dasharray", "6 4");
         leader.setAttribute("stroke-linecap", "round");
+        const ring_halo = document.createElementNS(SVG_NS, "circle");
+        ring_halo.classList.add("inset-ring-halo");
+        ring_halo.setAttribute("r", "7");
         const ring = document.createElementNS(SVG_NS, "circle");
+        ring.classList.add("inset-ring");
         ring.setAttribute("r", "7");
         ring.setAttribute("fill", "none");
         ring.setAttribute("stroke", color);
         ring.setAttribute("stroke-width", "2");
         const origin = document.createElementNS(SVG_NS, "circle");
+        origin.classList.add("inset-origin");
         origin.setAttribute("r", "3.5");
         origin.setAttribute("fill", color);
 
@@ -509,7 +575,9 @@ export class InsetSession {
             color,
             panel,
             leader,
+            leader_halo,
             ring,
+            ring_halo,
             origin,
             camera,
         );
@@ -525,11 +593,13 @@ export class InsetSession {
         inset.hover_outline.classList.add("hover");
         panel.marks.append(inset.target_outline, inset.hover_outline);
         this.#root.append(panel.el);
-        this.#svg.append(leader, ring, origin);
+        this.#svg.append(leader_halo, leader, ring_halo, ring, origin);
         this.#place(inset, request.size ?? { w: 320, h: 248 });
         inset.sync_3d();
         if (!missing) inset.fit();
         this.#listen_keys(true);
+        this.#sync_chain_hover();
+        this.on_change?.();
         return inset;
     }
 
@@ -539,6 +609,7 @@ export class InsetSession {
         inset.pinned = true;
         inset.panel.preview = false;
         if (this.#preview === inset) this.#preview = null;
+        this.on_change?.();
     }
 
     /**
@@ -552,6 +623,7 @@ export class InsetSession {
         inset.pinned = false;
         inset.panel.preview = true;
         this.#preview = inset;
+        this.on_change?.();
     }
 
     /** Close `inset` and everything chained from it. */
@@ -560,7 +632,9 @@ export class InsetSession {
         if (!inset.missing) inset.provider.release?.(inset.target);
         inset.panel.dispose();
         inset.leader.remove();
+        inset.leader_halo.remove();
         inset.ring.remove();
+        inset.ring_halo.remove();
         inset.origin.remove();
         this.#insets = this.#insets.filter((candidate) => candidate !== inset);
         if (inset.parent) {
@@ -571,6 +645,8 @@ export class InsetSession {
         if (this.#preview === inset) this.#preview = null;
         if (this.#hovered === inset) this.#hovered = null;
         if (!this.#insets.length) this.#listen_keys(false);
+        this.#sync_chain_hover();
+        this.on_change?.();
     }
 
     /** Close the preview, if any. Returns whether anything closed. */
@@ -635,6 +711,9 @@ export class InsetSession {
             case "rotate-cw":
                 inset.rotate(ROTATE_STEP);
                 break;
+            case "reset-rotation":
+                inset.reset_rotation();
+                break;
             case "mirror":
                 inset.set_mirror(!inset.camera.mirror);
                 break;
@@ -644,6 +723,9 @@ export class InsetSession {
                 break;
             case "refit":
                 inset.fit();
+                break;
+            case "reset-view":
+                inset.reset_view();
                 break;
             case "pin":
                 if (inset.pinned) this.unpin(inset);
@@ -728,9 +810,26 @@ export class InsetSession {
         ) =>
             Math.max(0, Math.min(ax + w, b.x + b.w) - Math.max(ax, b.x)) *
             Math.max(0, Math.min(ay + h, b.y + b.h) - Math.max(ay, b.y));
+        const pad = 8;
+        const safe_x = this.#safe_insets.left + pad;
+        const safe_y = this.#safe_insets.top + pad;
+        const safe_w = Math.max(
+            1,
+            root.width -
+                this.#safe_insets.left -
+                this.#safe_insets.right -
+                pad * 2,
+        );
+        const safe_h = Math.max(
+            1,
+            root.height -
+                this.#safe_insets.top -
+                this.#safe_insets.bottom -
+                pad * 2,
+        );
         const outside = (x: number, y: number) =>
             w * h -
-            overlap(x, y, { x: 0, y: 0, w: root.width, h: root.height });
+            overlap(x, y, { x: safe_x, y: safe_y, w: safe_w, h: safe_h });
         // Beside each open panel too, so a crowded spot still has a clear
         // place; the nearest clear place to the first choice wins.
         for (const other of others)
@@ -749,14 +848,41 @@ export class InsetSession {
                 best = [x, y];
             }
         }
-        const clamp = (v: number, size: number, max: number) =>
-            Math.min(Math.max(8, v), Math.max(8, max - size - 8));
+        const clamp = (v: number, min: number, size: number, limit: number) =>
+            Math.min(Math.max(min, v), Math.max(min, limit - size));
         inset.panel.place(
-            clamp(best[0], w, root.width),
-            clamp(best[1], h, root.height),
+            clamp(
+                best[0],
+                safe_x,
+                w,
+                root.width - this.#safe_insets.right - pad,
+            ),
+            clamp(
+                best[1],
+                safe_y,
+                h,
+                root.height - this.#safe_insets.bottom - pad,
+            ),
             w,
             h,
         );
+    }
+
+    #sync_chain_hover() {
+        const active_color = this.#hovered?.color ?? null;
+        this.#root.classList.toggle("has-hover", active_color !== null);
+        for (const inset of this.#insets) {
+            const on = active_color !== null && inset.color === active_color;
+            for (const el of [
+                inset.leader,
+                inset.leader_halo,
+                inset.ring,
+                inset.ring_halo,
+                inset.origin,
+            ]) {
+                el.classList.toggle("chain-active", on);
+            }
+        }
     }
 
     #layout_leader(inset: Inset, root: DOMRect) {
@@ -765,7 +891,13 @@ export class InsetSession {
             ? null
             : inset.world_to_client(inset.target.anchor);
         const visible = !!raw_a && !!raw;
-        for (const el of [inset.leader, inset.ring, inset.origin])
+        for (const el of [
+            inset.leader,
+            inset.leader_halo,
+            inset.ring,
+            inset.ring_halo,
+            inset.origin,
+        ])
             el.style.display = visible ? "" : "none";
         if (!raw_a || !raw) return;
         // Panned or zoomed so a pad is out of view: keep that end of the
@@ -788,15 +920,18 @@ export class InsetSession {
         const bx = b.x - root.left;
         const by = b.y - root.top;
         const dx = (bx - ax) * 0.5;
-        inset.leader.setAttribute(
-            "d",
-            `M${ax},${ay} C${ax + dx},${ay - 40} ${bx - dx},${by - 40} ${bx},${by}`,
-        );
+        const d = `M${ax},${ay} C${ax + dx},${ay - 40} ${bx - dx},${by - 40} ${bx},${by}`;
+        inset.leader.setAttribute("d", d);
+        inset.leader_halo.setAttribute("d", d);
+        const r = clipped ? "4" : "7";
         inset.ring.setAttribute("cx", `${bx}`);
         inset.ring.setAttribute("cy", `${by}`);
-        inset.ring.setAttribute("r", clipped ? "4" : "7");
+        inset.ring.setAttribute("r", r);
         inset.ring.setAttribute("fill", clipped ? inset.color : "none");
         inset.ring.classList.toggle("off-view", clipped);
+        inset.ring_halo.setAttribute("cx", `${bx}`);
+        inset.ring_halo.setAttribute("cy", `${by}`);
+        inset.ring_halo.setAttribute("r", r);
         inset.origin.setAttribute("cx", `${ax}`);
         inset.origin.setAttribute("cy", `${ay}`);
         inset.origin.classList.toggle("off-view", a_clipped);
