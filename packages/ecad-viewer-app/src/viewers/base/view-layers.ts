@@ -383,6 +383,18 @@ export class ViewLayerSet implements IDisposable {
         return this.#layer_map.get(layer.name) === layer;
     }
 
+    /**
+     * The selection and highlight passes. They carry their own opacity, so
+     * layer isolation must not fade them with the layers it dims.
+     */
+    is_selection_layer(layer: ViewLayer): boolean {
+        return (
+            layer === this.#selection_bg ||
+            layer === this.#selection_fg ||
+            layer === this.#selection_mask
+        );
+    }
+
     is_any_layer_highlighted() {
         for (const l of this.#layer_list) {
             if (l.highlighted) {

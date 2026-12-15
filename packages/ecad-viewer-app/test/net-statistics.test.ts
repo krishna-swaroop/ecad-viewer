@@ -27,12 +27,21 @@ const BOARD = `
   (net 0 "")
   (net 1 "SIG")
   (net 2 "GND")
+  (net 3 "PWR")
+  (net 4 "POUR_ONLY")
   (segment (start 0 0) (end 10 0) (width 0.2) (layer "F.Cu") (net 1) (uuid "s1"))
   (segment (start 10 0) (end 10 5) (width 0.2) (layer "In1.Cu") (net 1) (uuid "s2"))
   (arc (start 10 5) (mid 11.171573 7.828427) (end 14 9) (width 0.2) (layer "B.Cu") (net 1) (uuid "a1"))
   (via (at 10 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v1"))
   (via (at 10 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v2"))
   (segment (start 0 20) (end 3 20) (width 0.2) (layer "F.Cu") (net 2) (uuid "s3"))
+  (segment (start 0 30) (end 4 30) (width 0.2) (layer "F.Cu") (net 3) (uuid "s4"))
+  (zone (net 3) (net_name "PWR") (layer "B.Cu") (uuid "z1") (hatch edge 0.5)
+    (polygon (pts (xy 0 25) (xy 10 25) (xy 10 35) (xy 0 35))))
+  (zone (net 3) (net_name "PWR") (layers "In1.Cu" "B.Cu") (uuid "z2") (hatch edge 0.5)
+    (polygon (pts (xy 20 25) (xy 30 25) (xy 30 35) (xy 20 35))))
+  (zone (net 4) (net_name "POUR_ONLY") (layer "In1.Cu") (uuid "z3") (hatch edge 0.5)
+    (polygon (pts (xy 40 25) (xy 50 25) (xy 50 35) (xy 40 35))))
 )
 `;
 
@@ -90,7 +99,35 @@ suite("net_statistics", () => {
     });
 });
 
+suite("net_statistics: zone layers", () => {
+    test("a net's zones add their layers, single- and multi-layer", () => {
+        const stats = net_statistics(board(), { name: "PWR" });
+        expect(stats!.layers).to.deep.equal(["F.Cu", "In1.Cu", "B.Cu"]);
+        expect(stats!.trackCount).to.equal(1);
+        expect(stats!.routedLength).to.be.closeTo(4, 1e-9);
+    });
+
+    test("a net that is only a pour lists the pour's layer", () => {
+        const stats = net_statistics(board(), { name: "POUR_ONLY" });
+        expect(stats!.layers).to.deep.equal(["In1.Cu"]);
+        expect(stats!.routedLength).to.equal(0);
+        expect(stats!.trackCount).to.equal(0);
+    });
+});
+
 suite("BoardBBoxVisitor net info", () => {
+    test("adds a net's zone layers", () => {
+        const visitor = new BoardBBoxVisitor();
+        visitor.visit(board());
+        expect([...visitor.net_info.get(3)!.layers].sort()).to.deep.equal([
+            "B.Cu",
+            "F.Cu",
+            "In1.Cu",
+        ]);
+        expect(visitor.net_info.get(4)!.routed_length).to.equal(0);
+        expect([...visitor.net_info.get(4)!.layers]).to.deep.equal(["In1.Cu"]);
+    });
+
     test("includes arc tracks in routed length and layers", () => {
         const visitor = new BoardBBoxVisitor();
         visitor.visit(board());

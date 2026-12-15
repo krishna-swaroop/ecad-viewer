@@ -530,6 +530,15 @@ export class Zone implements BoardNode {
     tstamp: string;
     uuid?: string;
 
+    /**
+     * The layers the zone is on. KiCad writes a single-layer zone as
+     * `(layer "F.Cu")` and only a multi-layer one as `(layers ...)`.
+     */
+    get layer_names(): string[] {
+        if (this.layers?.length) return this.layers;
+        return this.layer ? [this.layer] : [];
+    }
+
     get bbox() {
         try {
             let bbox: BBox | undefined = undefined;
