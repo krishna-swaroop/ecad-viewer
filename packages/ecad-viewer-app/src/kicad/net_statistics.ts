@@ -1,10 +1,12 @@
 import type { KicadPCB } from "./board";
+import { is_copper_layer_name } from "./board_bbox_visitor";
 
 /**
  * Routing summary for one board net, the numbers KiCad's Net Inspector shows.
  * Lengths are millimetres along track centrelines; pads and via barrels are
- * not counted. `layers` is every copper layer a track of this net sits on,
- * in board stack order.
+ * not counted. `layers` is every copper layer a track or a zone of this net
+ * sits on, in board stack order: a net routed on F.Cu with its pour on B.Cu
+ * lists both.
  */
 export interface NetStatistics {
     net: string;
@@ -45,6 +47,11 @@ export function net_statistics(
         routedLength += track.routed_length;
         trackCount += 1;
         layers.add(track.layer);
+    }
+    for (const zone of board.zones) {
+        if (zone.net !== net.number) continue;
+        for (const name of zone.layer_names)
+            if (is_copper_layer_name(name)) layers.add(name);
     }
     let viaCount = 0;
     for (const via of board.vias) {

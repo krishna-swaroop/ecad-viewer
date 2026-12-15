@@ -790,7 +790,14 @@ export abstract class Viewer extends EventTarget {
             if (layer.visible && layer.graphics) {
                 let alpha = layer.opacity;
 
-                if (should_dim && !layer.highlighted) {
+                // Isolation fades the other board layers, not the selection
+                // and net-highlight passes drawn over them: faded to 0.25,
+                // a highlighted net's dim and emphasis all but vanish.
+                if (
+                    should_dim &&
+                    !layer.highlighted &&
+                    !this.layers.is_selection_layer(layer)
+                ) {
                     alpha = 0.25;
                 }
                 if (
