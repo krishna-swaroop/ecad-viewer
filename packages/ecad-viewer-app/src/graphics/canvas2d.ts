@@ -239,6 +239,18 @@ export class Canvas2DRenderer extends Renderer {
             0,
             Math.PI * 2,
         );
+        if (circle.inner_radius > 0) {
+            // Wound the other way, so that the fill leaves it out.
+            path.moveTo(circle.center.x + circle.inner_radius, circle.center.y);
+            path.arc(
+                circle.center.x,
+                circle.center.y,
+                circle.inner_radius,
+                0,
+                Math.PI * 2,
+                true,
+            );
+        }
 
         this.#active_layer!.commands.push(
             new DrawCommand(path, css_color, null, 0),

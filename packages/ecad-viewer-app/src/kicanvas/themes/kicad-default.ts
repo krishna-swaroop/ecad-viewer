@@ -19,8 +19,8 @@ const theme: Theme = {
         b_mask: Color.from_css("rgba(2, 255, 238, 0.400)"),
         b_paste: Color.from_css("rgba(0, 194, 194, 0.902)"),
         b_silks: Color.from_css("rgb(232, 178, 167)"),
-        background: Color.from_css("rgb(0, 16, 35)"),
-        board_substrate: Color.from_css("rgb(8, 30, 56)"),
+        background: Color.from_css("rgb(18, 21, 26)"),
+        board_substrate: Color.from_css("rgb(27, 30, 35)"),
         cmts_user: Color.from_css("rgb(89, 148, 220)"),
         // conflicts_shadow: Color.from_css("rgba(255, 0, 5, 0.502)"),
         copper: {
@@ -95,7 +95,7 @@ const theme: Theme = {
         via_blind_buried: Color.from_css("rgb(187, 151, 38)"),
         via_hole: Color.from_css("rgb(227, 183, 46)"),
         via_micro: Color.from_css("rgb(0, 132, 132)"),
-        via_through: Color.from_css("rgb(236, 236, 236)"),
+        via_through: Color.from_css("rgb(158, 162, 169)"),
         worksheet: Color.from_css("rgb(200, 114, 171)"),
     },
     schematic: {

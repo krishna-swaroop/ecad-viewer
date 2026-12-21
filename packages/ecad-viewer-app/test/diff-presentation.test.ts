@@ -546,7 +546,8 @@ suite("native diff presentation", () => {
             Math.min(lightContext.r, lightContext.g, lightContext.b);
         expect(darkRange).to.be.lessThan(0.001);
         expect(lightRange).to.be.lessThan(0.001);
-        expect(darkContext.a).to.be.closeTo(0.55, 0.001);
+        // More of it on a dark page, where grey shows less.
+        expect(darkContext.a).to.be.closeTo(0.7, 0.001);
         expect(lightContext.a).to.be.closeTo(0.55, 0.001);
         expect(darkContext.r).to.not.equal(lightContext.r);
     });

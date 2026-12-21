@@ -198,6 +198,15 @@ export const NetLabelColors = {
     via: new Color(1, 1, 1, 1),
 } as const;
 
+/** A pad is its layer's copper, this far towards a near-white. */
+const PAD_HIGHLIGHT = Color.from_css("#f2f4f7");
+const PAD_LIGHTENING = 0.25;
+
+/** The colour of a pad on copper of the given colour. */
+export function pad_color(copper: Color): Color {
+    return PAD_HIGHLIGHT.mix(copper, PAD_LIGHTENING).with_alpha(copper.a);
+}
+
 export enum FabVirtualLayerNames {
     hidden_text = "hidden_text",
     fp_value = "fp_value",
@@ -447,23 +456,11 @@ export class LayerSet extends BaseLayerSet {
                         this,
                         virtual_layer_for(
                             layer_name,
-                            CopperVirtualLayerNames.zones,
-                        ),
-                        () => this.by_name(layer_name)!.visible,
-                        false,
-                        this.color_for(layer_name),
-                    ),
-                );
-                this.add(
-                    new ViewLayer(
-                        this,
-                        virtual_layer_for(
-                            layer_name,
                             CopperVirtualLayerNames.pads,
                         ),
                         () => this.by_name(layer_name)!.visible,
                         false,
-                        this.color_for(layer_name),
+                        pad_color(this.color_for(layer_name)),
                     ),
                 );
             }
@@ -494,17 +491,32 @@ export class LayerSet extends BaseLayerSet {
                     this.color_for(layer_name),
                 ),
             );
+
+            // Under this copper's tracks and pads, whose edges its outline
+            // would otherwise cross.
+            if (is_copper(layer_name)) {
+                this.add(
+                    new ViewLayer(
+                        this,
+                        virtual_layer_for(
+                            layer_name,
+                            CopperVirtualLayerNames.zones,
+                        ),
+                        () => this.by_name(layer_name)!.visible,
+                        false,
+                        this.color_for(layer_name),
+                    ),
+                );
+            }
         }
     }
 
     color_for(layer_name: string): Color {
         const color = this.color_for_impl(layer_name);
-
-        if (!is_copper(layer_name)) {
-            color.a = 0.8;
-        }
-
-        return color;
+        const solid =
+            is_copper(layer_name) ||
+            HoleLayerNames.includes(layer_name as LayerNames);
+        return color.with_alpha(solid ? color.a : 0.8);
     }
 
     /**
@@ -552,12 +564,12 @@ export class LayerSet extends BaseLayerSet {
                 return (this.theme["worksheet"] as Color) ?? Color.white;
             case LayerNames.non_plated_holes:
                 return (this.theme["non_plated_hole"] as Color) ?? Color.white;
+            // Holes show the board's body, as if nothing were drawn there.
             case LayerNames.via_holes:
-                return (this.theme["via_hole"] as Color) ?? Color.white;
+            case LayerNames.pad_holes:
+                return this.substrate_color();
             case LayerNames.via_holewalls:
                 return (this.theme["via_through"] as Color) ?? Color.white;
-            case LayerNames.pad_holes:
-                return (this.theme["background"] as Color) ?? Color.white;
             case LayerNames.pad_holewalls:
                 return (this.theme["pad_through_hole"] as Color) ?? Color.white;
         }

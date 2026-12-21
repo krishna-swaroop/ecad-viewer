@@ -1,4 +1,4 @@
-import { Polygon } from "../../graphics";
+import { Outline, Polygon } from "../../graphics";
 import * as board_items from "../../kicad/board";
 import {
     CopperVirtualLayerNames,
@@ -44,6 +44,8 @@ export class ZonePainter extends BoardItemPainter {
             // Repainted above the dim pass, a fill keeps its copper colour;
             // the emphasis layer's own opacity keeps it translucent.
             const color = emphasised ? this.color_for(p.layer) : layer.color;
+
+            this.gfx.outline(new Outline(p.outline, p.bbox, color));
 
             // Triangulated in a worker at load: hand over the triangles
             // alone, without rebuilding the (large) point list.

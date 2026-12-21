@@ -845,14 +845,15 @@ export class Project extends EventTarget implements IDisposable {
 
     /**
      * Triangulate a board's large zone fills on the worker pool, in parallel,
-     * and leave the triangles on each FilledPolygon for the zone painter.
+     * and leave the triangles, and the outline, on each FilledPolygon for the
+     * zone painter.
      * Done serially on the main thread during paint, EDA-04903's six planes
      * cost 78-132 ms each even after strip triangulation. Fills below
      * ZONE_WORKER_MIN_POINTS stay on the main thread: shipping them costs
      * more than triangulating them. A failure here only means the painter
      * triangulates as before.
      */
-    async #triangulate_zone_fills(doc: KicadPCB) {
+    async #prepare_zone_fills(doc: KicadPCB) {
         const fills: FilledPolygon[] = [];
         for (const zone of doc.zones) {
             for (const fill of zone.filled_polygons ?? []) {
@@ -887,8 +888,8 @@ export class Project extends EventTarget implements IDisposable {
             await Promise.all(
                 groups.map(async (group) => {
                     const batch = group.map((i) => rings[i]!);
-                    const triangles = await this._pool.run((worker) =>
-                        worker.triangulate_rings(
+                    const prepared = await this._pool.run((worker) =>
+                        worker.prepare_fills(
                             Comlink.transfer(
                                 batch,
                                 batch.map((r) => r.buffer as ArrayBuffer),
@@ -896,7 +897,8 @@ export class Project extends EventTarget implements IDisposable {
                         ),
                     );
                     group.forEach((i, j) => {
-                        fills[i]!.triangles = triangles[j];
+                        fills[i]!.triangles = prepared[j]!.triangles;
+                        fills[i]!.outline = prepared[j]!.outline;
                         fills[i]!.triangles_bbox = fills[i]!.bbox;
                     });
                 }),
@@ -906,6 +908,7 @@ export class Project extends EventTarget implements IDisposable {
             for (const fill of fills) {
                 fill.triangles = undefined;
                 fill.triangles_bbox = undefined;
+                fill.outline = undefined;
             }
         }
 
@@ -996,7 +999,7 @@ export class Project extends EventTarget implements IDisposable {
         const t_model1 = perf ? performance.now() : 0;
 
         if (doc instanceof KicadPCB) {
-            await this.#triangulate_zone_fills(doc);
+            await this.#prepare_zone_fills(doc);
         }
 
         if (perf) {

@@ -148,21 +148,19 @@ class CirclePainter extends BoardItemPainter {
         const color = layer.color;
 
         const radius = c.center.sub(c.end).magnitude;
-        const arc = new Arc(
-            c.center,
-            radius,
-            new Angle(0),
-            new Angle(2 * Math.PI),
-            c.width,
-        );
+        const width = c.width ?? 0;
 
         if (board_items.should_fill(c)) {
-            this.gfx.circle(
-                new Circle(arc.center, arc.radius + (c.width ?? 0), color),
-            );
+            this.gfx.circle(new Circle(c.center, radius + width, color));
         } else {
-            const points = arc.to_polyline();
-            this.gfx.line(new Polyline(points, arc.width, color));
+            this.gfx.circle(
+                new Circle(
+                    c.center,
+                    radius + width / 2,
+                    color,
+                    Math.max(0, radius - width / 2),
+                ),
+            );
         }
     }
 }
@@ -235,7 +233,9 @@ class ViaPainter extends BoardItemPainter {
             layer.name.endsWith("HoleWalls") ||
             BoardItemPainter.is_interactive_layer(layer.name)
         ) {
-            this.gfx.circle(new Circle(v.at.position, v.size / 2, color));
+            this.gfx.circle(
+                new Circle(v.at.position, v.size / 2, color, v.drill / 2),
+            );
         } else if (layer.name.endsWith("Holes")) {
             this.gfx.circle(new Circle(v.at.position, v.drill / 2, color));
 
@@ -688,11 +688,11 @@ class BoardSubstratePainter extends BoardItemPainter {
 export const HIGHLIGHT_DIM_OPACITY = 0.72;
 
 /**
- * Opacity of highlighted zone fills. Below the zone layers' own 0.6 because
- * the emphasis sits above every native layer, and a pour of the highlighted
- * net would otherwise hide the dimmed tracks of other nets crossing it.
+ * Opacity of highlighted zone fills. Above the zone layers' own, to stand out
+ * on the dimmed board, but still faint: the emphasis sits above every native
+ * layer, and would otherwise hide the tracks of other nets crossing it.
  */
-export const ZONE_EMPHASIS_OPACITY = 0.45;
+export const ZONE_EMPHASIS_OPACITY = 0.35;
 
 export class BoardPainter extends DocumentPainter {
     override theme: BoardTheme;

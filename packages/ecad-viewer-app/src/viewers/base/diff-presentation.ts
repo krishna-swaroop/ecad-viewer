@@ -603,6 +603,10 @@ export function build_diff_focus_presentation(
     };
 }
 
+/** How much of its own grey, and how opaque, unchanged geometry is drawn. */
+const CONTEXT_ON_LIGHT = { strength: 0.42, opacity: 0.55 };
+const CONTEXT_ON_DARK = { strength: 0.8, opacity: 0.7 };
+
 /**
  * Comparison paint transform:
  * - unchanged: mute theme/layer hues toward the page so context recedes far
@@ -622,8 +626,13 @@ export function apply_diff_color(
         // Context existed to be recognisable, but at 72%/0.76 it still competed
         // with the delta on a dense board. Pulled most of the way to the page so
         // unchanged copper reads as a backdrop rather than as content.
-        const muted = color.grayscale.mix(background.grayscale, 0.42);
-        return muted.with_alpha(color.a * 0.55);
+        // A dark page needs more of it: the same share of grey is far less
+        // visible there than on a light one.
+        const page = background.grayscale;
+        const { strength, opacity } =
+            page.r < 0.5 ? CONTEXT_ON_DARK : CONTEXT_ON_LIGHT;
+        const muted = color.grayscale.mix(page, strength);
+        return muted.with_alpha(color.a * opacity);
     }
     const status_color = diff_status_color(status);
     // Bias hard toward status (~82%) while retaining some layer identity, so a

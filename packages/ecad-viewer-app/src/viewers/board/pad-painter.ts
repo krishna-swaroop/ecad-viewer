@@ -5,6 +5,8 @@ import * as board_items from "../../kicad/board";
 import {
     CopperVirtualLayerNames,
     LayerNames,
+    is_copper,
+    pad_color,
     pad_has_copper,
     paste_mask_role,
     ViewLayer,
@@ -156,7 +158,12 @@ export class PadPainter extends BoardItemPainter {
             return;
         }
 
-        const color = this.emphasis_color(layer, pad_copper_layer(pad));
+        let color = layer.color;
+        if (BoardItemPainter.is_interactive_layer(layer.name)) {
+            const own = pad_copper_layer(pad);
+            color = this.color_for(own);
+            if (is_copper(own)) color = pad_color(color);
+        }
 
         const position_mat = Matrix3.translation(
             pad.at.position.x,

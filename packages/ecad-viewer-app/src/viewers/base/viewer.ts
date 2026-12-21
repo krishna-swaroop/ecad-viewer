@@ -67,6 +67,11 @@ const disabled_navigation: ViewerNavigationOptions = {
     drag: false,
 };
 
+/** A camera that has not changed for this long is at rest. */
+const CAMERA_SETTLE_MS = 50;
+/** Changes closer together than this are one motion, even at a low frame rate. */
+const CAMERA_MOTION_MS = 150;
+
 export function resolve_viewer_interaction(interaction: ViewerInteraction): {
     selectable: boolean;
     navigation: ViewerNavigationOptions;
@@ -193,6 +198,7 @@ export abstract class Viewer extends EventTarget {
         if (this.#hover_frame !== null) cancelAnimationFrame(this.#hover_frame);
         this.#draw_frame = null;
         this.#hover_frame = null;
+        window.clearTimeout(this.#settle_timer);
         this.disposables.dispose();
     }
 
@@ -751,12 +757,43 @@ export abstract class Viewer extends EventTarget {
     protected on_document_clicked(): void {}
 
     protected on_draw() {
+        this.renderer.moving = this.#track_motion();
         this.renderer.clear_canvas();
+        if (this.layers) this.render_layers(this.viewport.camera.matrix);
+        this.renderer.finish_frame();
+    }
 
-        if (!this.layers) {
-            return;
+    #drawn_camera?: Float32Array;
+    #camera_changed_at = -Infinity;
+    #settle_timer?: number;
+
+    /**
+     * Whether the frame about to be drawn is one of a moving camera's. When it
+     * is, one more is drawn as soon as the camera has come to rest.
+     */
+    #track_motion(): boolean {
+        const now = performance.now();
+        const camera = this.viewport.camera.matrix.elements;
+        const last = this.#drawn_camera;
+        const changed = !last || camera.some((v, i) => v !== last[i]);
+        // A jump to a new view is one change on its own, and is not motion.
+        const since = now - this.#camera_changed_at;
+        const moving = changed
+            ? since < CAMERA_MOTION_MS
+            : this.renderer.moving && since < CAMERA_SETTLE_MS;
+        if (changed) {
+            this.#drawn_camera = camera.slice();
+            this.#camera_changed_at = now;
         }
-        this.render_layers(this.viewport.camera.matrix);
+        window.clearTimeout(this.#settle_timer);
+        if (moving) {
+            this.#settle_timer = window.setTimeout(
+                () => this.draw(),
+                // Just past it, so that the frame drawn then is a still one.
+                this.#camera_changed_at + CAMERA_SETTLE_MS - now + 1,
+            );
+        }
+        return moving;
     }
 
     /**
@@ -782,9 +819,7 @@ export abstract class Viewer extends EventTarget {
         const should_dim = this.layers.is_any_layer_highlighted();
 
         // Skip blending for fully-opaque layers (same visual, less GPU work).
-        const gl = (this.renderer as unknown as { gl?: WebGL2RenderingContext })
-            .gl;
-        let blend_off = false;
+        const renderer = this.renderer as Renderer & { blend?: boolean };
 
         for (const layer of display_layers) {
             if (layer.visible && layer.graphics) {
@@ -798,7 +833,9 @@ export abstract class Viewer extends EventTarget {
                     !layer.highlighted &&
                     !this.layers.is_selection_layer(layer)
                 ) {
-                    alpha = 0.25;
+                    // Scaled, so that a layer the user made fainter than
+                    // the others stays so.
+                    alpha = (alpha ?? 1) * 0.25;
                 }
                 if (
                     this.content_dim !== null &&
@@ -808,24 +845,13 @@ export abstract class Viewer extends EventTarget {
                     alpha = Math.min(alpha ?? 1, this.content_dim);
                 }
 
-                if (gl) {
-                    const is_opaque = alpha >= 0.999;
-                    if (is_opaque && !blend_off) {
-                        gl.disable(gl.BLEND);
-                        blend_off = true;
-                    } else if (!is_opaque && blend_off) {
-                        gl.enable(gl.BLEND);
-                        blend_off = false;
-                    }
-                }
+                renderer.blend = !(alpha >= 0.999);
 
                 layer.graphics.render(camera, depth, alpha);
                 depth += depth_step;
             }
         }
-        if (blend_off && gl) {
-            gl.enable(gl.BLEND);
-        }
+        renderer.blend = true;
     }
 
     /**

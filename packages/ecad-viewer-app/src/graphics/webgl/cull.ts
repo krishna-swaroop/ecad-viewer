@@ -48,7 +48,7 @@ export const MAX_GRID = 16;
 export const cull_settings = { enabled: true };
 
 export const cull_stats = {
-    /** Vertices submitted to drawArrays by culled sets. */
+    /** Vertices submitted to the GPU by culled sets, once per pass. */
     drawn: 0,
     /** Vertices those sets hold in total. */
     held: 0,
@@ -200,9 +200,9 @@ export function view_box(inverse: {
     return { x0, y0, x1, y1 };
 }
 
-/** Triangle-level culling for polygon sets: at least this many triangles. */
+/** Culling per triangle or segment: at least this many. */
 export const MIN_TRIANGLES = 1024;
-/** About this many triangles per cell. */
+/** About this many per cell. */
 export const TARGET_TRIANGLES_PER_CELL = 512;
 
 /**
@@ -220,8 +220,41 @@ export function cull_triangles(
     colors: Float32Array,
     color_stride: number,
 ): CullRange[] | null {
-    const triangles = positions.length / 6;
-    if (!cull_settings.enabled || triangles < MIN_TRIANGLES) return null;
+    const ranges = cull_shapes(positions, 3, colors, color_stride * 3);
+    // Counted in vertices, as triangle lists are drawn.
+    return (
+        ranges?.map((r) => ({
+            ...r,
+            first: r.first * 3,
+            count: r.count * 3,
+        })) ?? null
+    );
+}
+
+/**
+ * The same for a list of segments (x1, y1, x2, y2) with one packed colour
+ * each. The ranges count segments.
+ */
+export function cull_segments(
+    segments: Float32Array,
+    colors: Uint32Array,
+): CullRange[] | null {
+    return cull_shapes(segments, 2, colors, 1);
+}
+
+/**
+ * Reorder shapes of `points` points each, and their `data_stride` colour
+ * values each, by the grid cell of their centroid. Ranges count shapes.
+ */
+function cull_shapes(
+    positions: Float32Array,
+    points: 2 | 3,
+    data: Float32Array | Uint32Array,
+    data_stride: number,
+): CullRange[] | null {
+    const stride = points * 2;
+    const shapes = positions.length / stride;
+    if (!cull_settings.enabled || shapes < MIN_TRIANGLES) return null;
     let x0 = Infinity,
         y0 = Infinity,
         x1 = -Infinity,
@@ -237,18 +270,23 @@ export function cull_triangles(
     if (!(x1 > x0) || !(y1 > y0)) return null;
     const grid = Math.min(
         MAX_GRID,
-        Math.ceil(Math.sqrt(triangles / TARGET_TRIANGLES_PER_CELL)),
+        Math.ceil(Math.sqrt(shapes / TARGET_TRIANGLES_PER_CELL)),
     );
     if (grid <= 1) return null;
     const sx = grid / (x1 - x0);
     const sy = grid / (y1 - y0);
-    const cells = new Uint16Array(triangles);
+    const cells = new Uint16Array(shapes);
     const counts = new Uint32Array(grid * grid + 1);
-    for (let t = 0; t < triangles; t++) {
-        const o = t * 6;
-        const cx = (positions[o]! + positions[o + 2]! + positions[o + 4]!) / 3;
-        const cy =
-            (positions[o + 1]! + positions[o + 3]! + positions[o + 5]!) / 3;
+    for (let t = 0; t < shapes; t++) {
+        const o = t * stride;
+        let cx = positions[o]! + positions[o + 2]!;
+        let cy = positions[o + 1]! + positions[o + 3]!;
+        if (points === 3) {
+            cx += positions[o + 4]!;
+            cy += positions[o + 5]!;
+        }
+        cx /= points;
+        cy /= points;
         const gx = Math.min(grid - 1, Math.max(0, Math.floor((cx - x0) * sx)));
         const gy = Math.min(grid - 1, Math.max(0, Math.floor((cy - y0) * sy)));
         const c = gy * grid + gx;
@@ -260,26 +298,25 @@ export function cull_triangles(
     const starts = counts.slice(0, grid * grid);
     const next = starts.slice();
     const pos = positions.slice();
-    const col = colors.slice();
-    const cstride = color_stride * 3;
-    for (let t = 0; t < triangles; t++) {
+    const old = data.slice();
+    for (let t = 0; t < shapes; t++) {
         const d = next[cells[t]!]!++;
-        positions.set(pos.subarray(t * 6, t * 6 + 6), d * 6);
-        colors.set(
-            col.subarray(t * cstride, t * cstride + cstride),
-            d * cstride,
+        positions.set(pos.subarray(t * stride, (t + 1) * stride), d * stride);
+        data.set(
+            old.subarray(t * data_stride, (t + 1) * data_stride),
+            d * data_stride,
         );
     }
     const ranges: CullRange[] = [];
     for (let c = 0; c < grid * grid; c++) {
         const first = starts[c]!;
-        const end = c + 1 < grid * grid ? starts[c + 1]! : triangles;
+        const end = c + 1 < grid * grid ? starts[c + 1]! : shapes;
         if (end === first) continue;
         let bx0 = Infinity,
             by0 = Infinity,
             bx1 = -Infinity,
             by1 = -Infinity;
-        for (let i = first * 6; i < end * 6; i += 2) {
+        for (let i = first * stride; i < end * stride; i += 2) {
             const x = positions[i]!,
                 y = positions[i + 1]!;
             if (x < bx0) bx0 = x;
@@ -288,8 +325,8 @@ export function cull_triangles(
             if (y > by1) by1 = y;
         }
         ranges.push({
-            first: first * 3,
-            count: (end - first) * 3,
+            first,
+            count: end - first,
             x0: bx0,
             y0: by0,
             x1: bx1,

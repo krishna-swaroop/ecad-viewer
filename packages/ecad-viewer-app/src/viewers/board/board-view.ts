@@ -106,6 +106,7 @@ export function render_board_view(
     const saved_w = source.width;
     const saved_h = source.height;
     const saved_projection = renderer.projection_matrix;
+    const saved_moving = renderer.moving;
     const fits = saved_w >= pw && saved_h >= ph;
     if (!fits) {
         source.width = Math.max(saved_w, pw);
@@ -120,7 +121,8 @@ export function render_board_view(
     renderer.projection_matrix = Matrix3.orthographic(css_w, css_h);
     // Clear with the main view's own clear colour, left untouched: it is GL
     // state the main frame relies on, and an inset must match its background.
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    renderer.moving = false;
+    renderer.begin_frame(pw, ph);
 
     const raised: { highlighted: boolean }[] = [];
     if (options.back_on_top && !host.layers.is_any_layer_highlighted()) {
@@ -153,6 +155,8 @@ export function render_board_view(
         else host.render_layers(matrix);
     } finally {
         for (const layer of raised) layer.highlighted = false;
+        renderer.finish_frame();
+        renderer.moving = saved_moving;
     }
     if (gpu_sync) {
         const t_gpu = performance.now();

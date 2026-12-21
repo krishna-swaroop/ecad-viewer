@@ -7,7 +7,7 @@
 import type { CrossHightAble } from "../../base/cross_highlight_able";
 import { Logger } from "../../base/log";
 import { BBox, Matrix3, Vec2 } from "../../base/math";
-import { Color, Renderer } from "../../graphics";
+import { Renderer } from "../../graphics";
 import { WebGL2Renderer } from "../../graphics/webgl";
 import type { BoardTheme } from "../../kicad";
 import * as board_items from "../../kicad/board";
@@ -48,7 +48,8 @@ import {
 } from "./diff-layers";
 const log = new Logger("pcb:viewer");
 
-export const ZONE_DEFAULT_OPACITY = 0.6;
+/** Of the fills; their outlines are drawn at a multiple of it. */
+export const ZONE_DEFAULT_OPACITY = 0.16;
 
 function same_set(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
     if (a.size !== b.size) return false;
@@ -1057,7 +1058,7 @@ export class BoardViewer extends DocumentViewer<
 
     protected override create_renderer(canvas: HTMLCanvasElement): Renderer {
         const renderer = new WebGL2Renderer(canvas);
-        renderer.background_color = Color.gray;
+        renderer.background_color = this.theme.background;
         return renderer;
     }
 
@@ -1069,6 +1070,14 @@ export class BoardViewer extends DocumentViewer<
         );
         painter.active_variant = this.#variant;
         return painter;
+    }
+
+    public override paint() {
+        super.paint();
+        // Dark under a design block too: board colours are made for it.
+        if (this.document) {
+            this.renderer.background_color = this.theme.background;
+        }
     }
 
     protected override create_layer_set() {

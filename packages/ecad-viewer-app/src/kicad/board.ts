@@ -4,6 +4,7 @@
     Full text available at: https://opensource.org/licenses/MIT
 */
 
+import { zone_outline, type ZoneOutline } from "./zone-outline";
 import type { CrossHightAble } from "../base/cross_highlight_able";
 import {
     Angle,
@@ -1674,6 +1675,20 @@ export class FilledPolygon extends Poly {
 
     /** Bounds of `points`, set with `triangles`. */
     triangles_bbox?: BBox;
+
+    #outline?: ZoneOutline;
+
+    /**
+     * The fill's edges, holes included. The project loader sets it from a
+     * worker for large fills; the others are done here on first use.
+     */
+    get outline(): ZoneOutline {
+        return (this.#outline ??= zone_outline(this.coords));
+    }
+
+    set outline(outline: ZoneOutline | undefined) {
+        this.#outline = outline;
+    }
 }
 
 export class GrPoly extends Poly {
