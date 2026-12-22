@@ -24,10 +24,12 @@
 import { Color } from "../../base/color";
 import type { IDisposable } from "../../base/disposable";
 import { Matrix3, Vec2 } from "../../base/math";
-import { Circle, Polygon, Polyline } from "../shapes";
+import type { LayerTint } from "../renderer";
+import { Circle, Outline, Polygon, Polyline } from "../shapes";
 import { triangulate } from "./triangulate";
 import {
     build_ranges,
+    cull_segments,
     cull_stats,
     cull_triangles,
     plan_cells,
@@ -39,162 +41,14 @@ import {
 import { Buffer, ShaderProgram, VertexArray } from "./helpers";
 import polygon_frag_shader_src from "./polygon.frag.glsl";
 import polygon_vert_shader_src from "./polygon.vert.glsl";
-import polyline_frag_shader_src from "./polyline.frag.glsl";
-import polyline_vert_shader_src from "./polyline.vert.glsl";
+import pill_frag_shader_src from "./pill.frag.glsl";
+import pill_vert_shader_src from "./pill.vert.glsl";
 
 /**
  * Tesselator handles converting abstract primitives into triangles that
  * can be passed to the GPU and shaded.
  */
 class Tesselator {
-    // Each line segment or circle is a two-triangle quad.
-    static vertices_per_quad = 2 * 3;
-
-    /**
-     * Convert a quad to two triangles that cover the same area
-     * @param quad four points defining the quad
-     * @returns six points representing two triangles
-     */
-    static quad_to_triangles(quad: [Vec2, Vec2, Vec2, Vec2]): number[] {
-        const positions = [
-            ...quad[0],
-            ...quad[2],
-            ...quad[1],
-            ...quad[1],
-            ...quad[2],
-            ...quad[3],
-        ];
-
-        // check for degenerate quads
-        // TODO: this can eventually be removed.
-        if (positions.filter((v) => Number.isNaN(v)).length) {
-            throw new Error("Degenerate quad");
-        }
-
-        return positions;
-    }
-
-    /**
-     * Write a quad's two triangles directly into `dest` at `offset` (12
-     * floats), without allocating. Same vertex order as quad_to_triangles.
-     */
-    static write_quad_triangles(
-        dest: Float32Array,
-        offset: number,
-        quad: [Vec2, Vec2, Vec2, Vec2],
-    ) {
-        const a = quad[0] as Vec2;
-        const b = quad[1] as Vec2;
-        const c = quad[2] as Vec2;
-        const d = quad[3] as Vec2;
-
-        dest[offset] = a.x;
-        dest[offset + 1] = a.y;
-        dest[offset + 2] = c.x;
-        dest[offset + 3] = c.y;
-        dest[offset + 4] = b.x;
-        dest[offset + 5] = b.y;
-        dest[offset + 6] = b.x;
-        dest[offset + 7] = b.y;
-        dest[offset + 8] = c.x;
-        dest[offset + 9] = c.y;
-        dest[offset + 10] = d.x;
-        dest[offset + 11] = d.y;
-    }
-
-    /**
-     * Tesselate one polyline straight into the aggregate buffers that
-     * PolylineSet uploads. The per-segment quads here are computed in scalars
-     * on purpose: this runs tens of thousands of times per label repaint, and
-     * the Vec2-building version of tesselate_segment was the hottest function
-     * in the zoom profile. Returns the number of vertices written.
-     */
-    static write_polyline(
-        position_data: Float32Array,
-        position_idx: number,
-        cap_data: Float32Array,
-        cap_idx: number,
-        color_data: Float32Array,
-        color_idx: number,
-        polyline: Polyline,
-    ): number {
-        const width = polyline.width || 0;
-        const w2 = width / 2;
-        const points = polyline.points;
-        const color = polyline.color ? polyline.color.to_array() : [1, 0, 0, 1];
-        const cr = color[0]!;
-        const cg = color[1]!;
-        const cb = color[2]!;
-        const ca = color[3]!;
-        let vertices = 0;
-
-        for (let i = 1; i < points.length; i++) {
-            const p1 = points[i - 1]!;
-            const p2 = points[i]!;
-            const dx = p2.x - p1.x;
-            const dy = p2.y - p1.y;
-            const length = Math.sqrt(dx * dx + dy * dy);
-
-            // skip zero-length segments
-            if (length == 0) {
-                continue;
-            }
-
-            // Inlined tesselate_segment for a segment of width `width`.
-            const ux = -dy / length;
-            const uy = dx / length;
-            const nx = ux * w2;
-            const ny = uy * w2;
-            const n2x = -ny;
-            const n2y = nx;
-
-            const ax = p1.x + nx + n2x;
-            const ay = p1.y + ny + n2y;
-            const bx = p1.x - nx + n2x;
-            const by = p1.y - ny + n2y;
-            const cx = p2.x + nx - n2x;
-            const cy = p2.y + ny - n2y;
-            const ex = p2.x - nx - n2x;
-            const ey = p2.y - ny - n2y;
-
-            // a, c, b, b, c, e as one triangle pair.
-            position_data[position_idx] = ax;
-            position_data[position_idx + 1] = ay;
-            position_data[position_idx + 2] = cx;
-            position_data[position_idx + 3] = cy;
-            position_data[position_idx + 4] = bx;
-            position_data[position_idx + 5] = by;
-            position_data[position_idx + 6] = bx;
-            position_data[position_idx + 7] = by;
-            position_data[position_idx + 8] = cx;
-            position_data[position_idx + 9] = cy;
-            position_data[position_idx + 10] = ex;
-            position_data[position_idx + 11] = ey;
-            position_idx += 12;
-
-            const cap = width / (length + width);
-            cap_data[cap_idx] = cap;
-            cap_data[cap_idx + 1] = cap;
-            cap_data[cap_idx + 2] = cap;
-            cap_data[cap_idx + 3] = cap;
-            cap_data[cap_idx + 4] = cap;
-            cap_data[cap_idx + 5] = cap;
-            cap_idx += 6;
-
-            const color_end = color_idx + 24;
-            for (; color_idx < color_end; color_idx += 4) {
-                color_data[color_idx] = cr;
-                color_data[color_idx + 1] = cg;
-                color_data[color_idx + 2] = cb;
-                color_data[color_idx + 3] = ca;
-            }
-
-            vertices += this.vertices_per_quad;
-        }
-
-        return vertices;
-    }
-
     /**
      * Populate an array with repeated copies of the given color
      */
@@ -214,134 +68,6 @@ class Tesselator {
     }
 
     /**
-     * Tesselate a line segment into a quad
-     * @returns four points representing the line segment.
-     */
-    static tesselate_segment(
-        p1: Vec2,
-        p2: Vec2,
-        width: number,
-    ): [Vec2, Vec2, Vec2, Vec2] {
-        const line = p2.sub(p1);
-        const norm = line.normal.normalize();
-        const n = norm.multiply(width / 2);
-        const n2 = n.normal;
-
-        const a = p1.add(n).add(n2);
-        const b = p1.sub(n).add(n2);
-        const c = p2.add(n).sub(n2);
-        const d = p2.sub(n).sub(n2);
-
-        return [a, b, c, d];
-    }
-
-    /**
-     * Tesselate a Polyline into renderable data.
-     */
-    static tesselate_polyline(polyline: Polyline) {
-        const width = polyline.width || 0;
-        const points = polyline.points;
-        const color = polyline.color;
-
-        const segment_count = points.length - 1;
-        const vertex_count = segment_count * this.vertices_per_quad;
-        const position_data = new Float32Array(vertex_count * 2);
-        const color_data = new Float32Array(vertex_count * 4);
-        const cap_data = new Float32Array(vertex_count);
-        let vertex_index = 0;
-
-        for (let segment_num = 1; segment_num < points.length; segment_num++) {
-            const p1 = points[segment_num - 1]!;
-            const p2 = points[segment_num]!;
-
-            const length = p2.sub(p1).magnitude;
-
-            // skip zero-length segments
-            if (length == 0) {
-                continue;
-            }
-
-            const quad = this.tesselate_segment(p1, p2, width);
-            const cap_region = width / (length + width);
-
-            position_data.set(this.quad_to_triangles(quad), vertex_index * 2);
-            cap_data.set(
-                Array(this.vertices_per_quad).fill(cap_region),
-                vertex_index,
-            );
-            this.populate_color_data(
-                color_data,
-                color as Color,
-                vertex_index * 4,
-                this.vertices_per_quad * 4,
-            );
-
-            vertex_index += this.vertices_per_quad;
-        }
-
-        return {
-            position_array: position_data.slice(0, vertex_index * 2),
-            cap_array: cap_data.slice(0, vertex_index),
-            color_array: color_data.slice(0, vertex_index * 4),
-        };
-    }
-
-    /**
-     * Tesselate a circle into a quad
-     * @returns four points representing the quad
-     */
-    static tesselate_circle(circle: Circle): [Vec2, Vec2, Vec2, Vec2] {
-        const n = new Vec2(circle.radius, 0);
-        const n2 = n.normal;
-
-        const a = circle.center.add(n).add(n2);
-        const b = circle.center.sub(n).add(n2);
-        const c = circle.center.add(n).sub(n2);
-        const d = circle.center.sub(n).sub(n2);
-
-        return [a, b, c, d];
-    }
-
-    /**
-     * Tesselate an array of circles into renderable data
-     */
-    static tesselate_circles(circles: Circle[]) {
-        const vertex_count = circles.length * this.vertices_per_quad;
-        const position_data = new Float32Array(vertex_count * 2);
-        const cap_data = new Float32Array(vertex_count);
-        const color_data = new Float32Array(vertex_count * 4);
-        let vertex_index = 0;
-
-        for (let i = 0; i < circles.length; i++) {
-            const c = circles[i]!;
-            const cap_region = 1.0;
-            const quad = this.tesselate_circle(c);
-
-            position_data.set(this.quad_to_triangles(quad), vertex_index * 2);
-
-            cap_data.set(
-                Array(this.vertices_per_quad).fill(cap_region),
-                vertex_index,
-            );
-
-            this.populate_color_data(
-                color_data,
-                c.color as Color,
-                vertex_index * 4,
-                this.vertices_per_quad * 4,
-            );
-
-            vertex_index += this.vertices_per_quad;
-        }
-
-        return {
-            position_array: position_data.slice(0, vertex_index * 2),
-            cap_array: cap_data.slice(0, vertex_index),
-            color_array: color_data.slice(0, vertex_index * 4),
-        };
-    }
-
-    /**
      * Convert a point cloud polygon into an array of triangles.
      * Populates this.vertices with the triangles and clears this.points.
      */
@@ -357,213 +83,206 @@ class Tesselator {
     }
 }
 
-/**
- * A set of filled circles.
- */
-export class CircleSet implements IDisposable {
-    shader: ShaderProgram;
-    vao: VertexArray;
-    position_buf: Buffer;
-    cap_region_buf: Buffer;
-    color_buf: Buffer;
-    vertex_count: number;
+/** What a frame needs to know besides the matrix. */
+export interface PillFrame {
+    matrix: Matrix3;
+    /** Half the viewport, in device pixels. */
+    half_viewport: [number, number];
+    /** Device pixels per CSS pixel. */
+    pixel_ratio: number;
+    tint?: LayerTint | null;
+}
 
-    /**
-     * Load the shader program required to render this primitive.
-     */
-    static async load_shader(gl: WebGL2RenderingContext) {
-        // This re-uses the same shader that polyline uses, since the polyline
-        // is pill-shaped, circle is just a special case of a zero-length polyline.
-        return await ShaderProgram.load(
-            gl,
-            "polyline",
-            polyline_vert_shader_src,
-            polyline_frag_shader_src,
-        );
-    }
+/** Whether the layer being drawn is blended; see WebGL2Renderer.blend. */
+export interface BlendState {
+    blend: boolean;
+}
 
-    /**
-     * Create a new circle set.
-     * @param shader - optional override for the shader program used when drawing.
-     */
-    constructor(
-        public gl: WebGL2RenderingContext,
-        shader: ShaderProgram,
-    ) {
-        this.shader = shader;
-        this.vao = new VertexArray(gl);
-        this.position_buf = this.vao.buffer(this.shader["a_position"], 2);
-        this.cap_region_buf = this.vao.buffer(this.shader["a_cap_region"], 1);
-        this.color_buf = this.vao.buffer(this.shader["a_color"], 4);
-        this.vertex_count = 0;
-    }
-
-    /**
-     * Release GPU resources
-     */
-    dispose() {
-        this.vao.dispose();
-        this.position_buf.dispose();
-        this.cap_region_buf.dispose();
-        this.color_buf.dispose();
-    }
-
-    /**
-     * Tesselate an array of circles and upload them to the GPU.
-     */
-    set(circles: Circle[]): number[] {
-        const vertex_count = circles.length * Tesselator.vertices_per_quad;
-        const position_data = new Float32Array(vertex_count * 2);
-        const cap_data = new Float32Array(vertex_count);
-        const color_data = new Float32Array(vertex_count * 4);
-        let position_idx = 0;
-        let cap_idx = 0;
-        let color_idx = 0;
-
-        for (let i = 0; i < circles.length; i++) {
-            const c = circles[i]!;
-            const quad = Tesselator.tesselate_circle(c);
-            Tesselator.write_quad_triangles(position_data, position_idx, quad);
-            position_idx += Tesselator.vertices_per_quad * 2;
-
-            cap_data.fill(1.0, cap_idx, cap_idx + Tesselator.vertices_per_quad);
-            cap_idx += Tesselator.vertices_per_quad;
-
-            Tesselator.populate_color_data(
-                color_data,
-                c.color as Color,
-                color_idx,
-                Tesselator.vertices_per_quad * 4,
-            );
-            color_idx += Tesselator.vertices_per_quad * 4;
-        }
-
-        this.position_buf.set(position_data);
-        this.cap_region_buf.set(cap_data);
-        this.color_buf.set(color_data);
-        this.vertex_count = position_data.length / 2;
-        return circles
-            .map((_, i) => i * Tesselator.vertices_per_quad)
-            .concat(this.vertex_count);
-    }
-
-    /** Per-cell vertex ranges, when the set was large enough to cull. */
-    ranges?: CullRange[];
-
-    render(view?: Box) {
-        if (!this.vertex_count) {
-            return;
-        }
-        this.vao.bind();
-        draw_ranges(this.gl, this.vertex_count, this.ranges, view);
-    }
+/** A colour as four bytes, in the order the GPU reads them. */
+function pack_color(color: Color | false | null): number {
+    const c = color || Color.red;
+    const byte = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+    return (
+        ((byte(c.a) << 24) |
+            (byte(c.b) << 16) |
+            (byte(c.g) << 8) |
+            byte(c.r)) >>>
+        0
+    );
 }
 
 /**
- * A set of stroked polylines
+ * A set of pills: the segments of stroked polylines, filled circles and rings.
+ *
+ * Each pill is one instance, expanded and shaded from its exact geometry in
+ * pixels, so its edges are smooth at any zoom.
  */
-export class PolylineSet implements IDisposable {
-    shader: ShaderProgram;
-    vao: VertexArray;
-    position_buf: Buffer;
-    cap_region_buf: Buffer;
-    color_buf: Buffer;
-    vertex_count: number;
+export class PillSet implements IDisposable {
+    /** Ends (4 floats), radii (2 floats), colour (4 bytes). */
+    static readonly stride = 28;
+    static readonly #words = PillSet.stride / 4;
 
-    /**
-     * Load the shader program required to render this primitive.
-     */
+    readonly #vao: VertexArray;
+    readonly #buffer: Buffer;
+    count = 0;
+
+    /** Per-cell pill ranges, when the set was large enough to cull. */
+    ranges?: CullRange[];
+
+    /** Load the shader program required to render this primitive. */
     static async load_shader(gl: WebGL2RenderingContext) {
         return await ShaderProgram.load(
             gl,
-            "polyline",
-            polyline_vert_shader_src,
-            polyline_frag_shader_src,
+            "pill",
+            pill_vert_shader_src,
+            pill_frag_shader_src,
         );
     }
 
-    /**
-     * Create a new polyline set.
-     * @param {WebGL2RenderingContext} gl
-     * @param {ShaderProgram?} shader - optional override for the shader program used when drawing.
-     */
     constructor(
         public gl: WebGL2RenderingContext,
-        shader: ShaderProgram,
+        public shader: ShaderProgram,
     ) {
-        this.shader = shader;
-        this.vao = new VertexArray(gl);
-        this.position_buf = this.vao.buffer(this.shader["a_position"], 2);
-        this.cap_region_buf = this.vao.buffer(this.shader["a_cap_region"], 1);
-        this.color_buf = this.vao.buffer(this.shader["a_color"], 4);
-        this.vertex_count = 0;
+        this.#vao = new VertexArray(gl);
+        this.#buffer = new Buffer(gl);
+        for (const name of ["a_ends", "a_radii", "a_color"]) {
+            gl.enableVertexAttribArray(shader[name]);
+            gl.vertexAttribDivisor(shader[name], 1);
+        }
     }
 
-    /**
-     * Release GPU resources
-     */
+    /** Release GPU resources */
     dispose() {
-        this.vao.dispose();
-        this.position_buf.dispose();
-        this.cap_region_buf.dispose();
-        this.color_buf.dispose();
+        this.#vao.dispose();
+        this.#buffer.dispose();
     }
 
-    /**
-     * Tesselate an array of polylines and upload them to the GPU.
-     */
-    set(lines: Polyline[]): number[] {
-        if (!lines.length) {
-            return [0];
+    #upload(floats: Float32Array, count: number) {
+        this.#buffer.set(floats.subarray(0, count * PillSet.#words));
+        this.count = count;
+    }
+
+    /** Returns the first pill of each circle, and the total. */
+    set_circles(circles: Circle[]): number[] {
+        const floats = new Float32Array(circles.length * PillSet.#words);
+        const colors = new Uint32Array(floats.buffer);
+        let o = 0;
+        for (const c of circles) {
+            floats[o] = floats[o + 2] = c.center.x;
+            floats[o + 1] = floats[o + 3] = c.center.y;
+            floats[o + 4] = c.radius;
+            floats[o + 5] = c.inner_radius;
+            colors[o + 6] = pack_color(c.color);
+            o += PillSet.#words;
         }
-        const starts: number[] = [];
+        this.#upload(floats, circles.length);
+        return Array.from({ length: circles.length + 1 }, (_, i) => i);
+    }
 
-        const vertex_count = lines.reduce((v, e) => {
-            return v + (e.points.length - 1) * Tesselator.vertices_per_quad;
-        }, 0);
-
-        const position_data = new Float32Array(vertex_count * 2);
-        const cap_data = new Float32Array(vertex_count);
-        const color_data = new Float32Array(vertex_count * 4);
-
-        let position_idx = 0;
-        let cap_idx = 0;
-        let color_idx = 0;
-
+    /** Returns the first pill of each polyline, and the total. */
+    set_lines(lines: Polyline[]): number[] {
+        let capacity = 0;
         for (const line of lines) {
-            starts.push(position_idx / 2);
-            const written = Tesselator.write_polyline(
-                position_data,
-                position_idx,
-                cap_data,
-                cap_idx,
-                color_data,
-                color_idx,
-                line,
-            );
-            position_idx += written * 2;
-            cap_idx += written;
-            color_idx += written * 4;
+            capacity += Math.max(0, line.points.length - 1);
         }
-
-        this.position_buf.set(position_data.subarray(0, position_idx));
-        this.cap_region_buf.set(cap_data.subarray(0, cap_idx));
-        this.color_buf.set(color_data.subarray(0, color_idx));
-
-        this.vertex_count = position_idx / 2;
-        starts.push(this.vertex_count);
+        const floats = new Float32Array(capacity * PillSet.#words);
+        const colors = new Uint32Array(floats.buffer);
+        const starts: number[] = [];
+        let count = 0;
+        let o = 0;
+        for (const line of lines) {
+            starts.push(count);
+            const radius = (line.width || 0) / 2;
+            const color = pack_color(line.color);
+            const points = line.points;
+            for (let i = 1; i < points.length; i++) {
+                const a = points[i - 1]!;
+                const b = points[i]!;
+                if (a.x === b.x && a.y === b.y) continue;
+                floats[o] = a.x;
+                floats[o + 1] = a.y;
+                floats[o + 2] = b.x;
+                floats[o + 3] = b.y;
+                floats[o + 4] = radius;
+                colors[o + 6] = color;
+                o += PillSet.#words;
+                count += 1;
+            }
+        }
+        this.#upload(floats, count);
+        starts.push(count);
         return starts;
     }
 
-    /** Per-cell vertex ranges, when the set was large enough to cull. */
-    ranges?: CullRange[];
-
-    render(view?: Box) {
-        if (!this.vertex_count) {
-            return;
+    /**
+     * Segments (x1, y1, x2, y2) with a packed colour each, stroked `width` CSS
+     * pixels wide.
+     */
+    set_segments(segments: Float32Array, packed: Uint32Array, width: number) {
+        this.ranges = cull_segments(segments, packed) ?? undefined;
+        const count = segments.length / 4;
+        const floats = new Float32Array(count * PillSet.#words);
+        const colors = new Uint32Array(floats.buffer);
+        for (let i = 0, o = 0; i < count; i++, o += PillSet.#words) {
+            floats[o] = segments[i * 4]!;
+            floats[o + 1] = segments[i * 4 + 1]!;
+            floats[o + 2] = segments[i * 4 + 2]!;
+            floats[o + 3] = segments[i * 4 + 3]!;
+            floats[o + 4] = -width / 2;
+            colors[o + 6] = packed[i]!;
         }
-        this.vao.bind();
-        draw_ranges(this.gl, this.vertex_count, this.ranges, view);
+        this.#upload(floats, count);
+    }
+
+    /** The [first, count] runs to draw: all, or the culled ones in `view`. */
+    draws(view?: Box): [number, number][] {
+        if (!this.count) return [];
+        if (!this.ranges || !view) return [[0, this.count]];
+        return visible_draws(this.ranges, view);
+    }
+
+    render(draws: [number, number][]) {
+        this.#vao.bind();
+        this.#buffer.bind();
+        if (this.ranges) cull_stats.held += this.count * 4;
+        for (const [first, count] of draws) {
+            this.#draw(first, count);
+            if (!this.ranges) continue;
+            cull_stats.drawn += count * 4;
+            cull_stats.calls += 1;
+        }
+    }
+
+    #draw(first: number, count: number) {
+        // WebGL2 has no base instance, so the attributes start at the range.
+        const { gl, shader } = this;
+        const { stride } = PillSet;
+        const at = first * stride;
+        gl.vertexAttribPointer(
+            shader["a_ends"],
+            4,
+            gl.FLOAT,
+            false,
+            stride,
+            at,
+        );
+        gl.vertexAttribPointer(
+            shader["a_radii"],
+            2,
+            gl.FLOAT,
+            false,
+            stride,
+            at + 16,
+        );
+        gl.vertexAttribPointer(
+            shader["a_color"],
+            4,
+            gl.UNSIGNED_BYTE,
+            true,
+            stride,
+            at + 24,
+        );
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     }
 }
 
@@ -732,6 +451,82 @@ function draw_ranges(
     }
 }
 
+/** Width of an area's outline, in CSS pixels. */
+export const OUTLINE_WIDTH = 1.2;
+
+/**
+ * An outline is drawn at this many times its layer's opacity, up to opaque:
+ * a fill faint enough to see through still has a clear edge.
+ */
+export const OUTLINE_GAIN = 2.7;
+
+/** An outline may be off by this many device pixels. */
+const OUTLINE_ERROR = 0.75;
+
+/** The coarsest of `levels` (finest first) no coarser than `tolerance`. */
+function level_within<T extends { tolerance: number }>(
+    levels: readonly T[],
+    tolerance: number,
+): T {
+    let best = levels[0]!;
+    for (const level of levels) {
+        if (level.tolerance <= tolerance) best = level;
+    }
+    return best;
+}
+
+/** The outlines of one layer, at each of their levels of detail. */
+class OutlineSet implements IDisposable {
+    /** Finest first. */
+    readonly #levels: { tolerance: number; set: PillSet }[] = [];
+
+    constructor(
+        gl: WebGL2RenderingContext,
+        shader: ShaderProgram,
+        outlines: Outline[],
+    ) {
+        const tolerances = new Set<number>();
+        for (const { levels } of outlines) {
+            for (const level of levels) tolerances.add(level.tolerance);
+        }
+        for (const tolerance of [...tolerances].sort((a, b) => a - b)) {
+            // An outline without this level takes part with its next finer one.
+            const parts = outlines.map(
+                ({ levels }) => level_within(levels, tolerance).segments,
+            );
+            const length = parts.reduce((sum, p) => sum + p.length, 0);
+            const segments = new Float32Array(length);
+            const colors = new Uint32Array(length / 4);
+            let o = 0;
+            parts.forEach((part, i) => {
+                segments.set(part, o);
+                colors.fill(
+                    pack_color(outlines[i]!.color),
+                    o / 4,
+                    (o + part.length) / 4,
+                );
+                o += part.length;
+            });
+            const set = new PillSet(gl, shader);
+            set.set_segments(segments, colors, OUTLINE_WIDTH);
+            this.#levels.push({ tolerance, set });
+        }
+    }
+
+    dispose() {
+        for (const { set } of this.#levels) set.dispose();
+    }
+
+    get count() {
+        return this.#levels.reduce((sum, { set }) => sum + set.count, 0);
+    }
+
+    /** The coarsest level that looks exact at `scale` pixels per unit. */
+    at(scale: number): PillSet {
+        return level_within(this.#levels, OUTLINE_ERROR / scale).set;
+    }
+}
+
 const polyline_box = (l: Polyline): Box => points_box(l.points, l.width / 2);
 const circle_box = (c: Circle): Box => ({
     x0: c.center.x - c.radius,
@@ -756,18 +551,34 @@ function points_box(points: Vec2[], pad: number): Box {
 
 export enum ShaderTypes {
     PolygonSet = "polygon",
-    PolylineSet = "polyline",
-    CircleSet = "circle",
+    PillSet = "pill",
 }
+
+/**
+ * A layer's pills take a short range of depth, for their coverage: see
+ * pill.frag.glsl. The step is several units of a 24-bit depth buffer; the
+ * whole range is far less than the distance to the next layer.
+ */
+const COVERAGE_STEPS = 64;
+const DEPTH_STEP = 1e-6;
+/**
+ * The pass that measures coverage costs as much as drawing. With more pills of
+ * a layer in view than this, each is too small for the difference to show.
+ */
+const MEASURED_PILLS = 500;
+/** The end of that range. Polygons are drawn here, over any pill. */
+const DEPTH_RANGE = (COVERAGE_STEPS + 1) * DEPTH_STEP;
 
 export class PrimitiveSet implements IDisposable {
     #polygons: Polygon[] = [];
     #circles: Circle[] = [];
     #lines: Polyline[] = [];
+    #outlines: Outline[] = [];
 
     #polygon_set?: PolygonSet;
-    #circle_set?: CircleSet;
-    #polyline_set?: PolylineSet;
+    #circle_set?: PillSet;
+    #line_set?: PillSet;
+    #outline_set?: OutlineSet;
 
     /**
      * Create a new primitive set
@@ -775,9 +586,8 @@ export class PrimitiveSet implements IDisposable {
     constructor(
         public gl: WebGL2RenderingContext,
         private readonly shader_programs: Map<ShaderTypes, ShaderProgram>,
-    ) {
-        this.gl = gl;
-    }
+        private readonly state: BlendState,
+    ) {}
 
     /**
      * Release GPU resources
@@ -785,24 +595,25 @@ export class PrimitiveSet implements IDisposable {
     dispose() {
         this.#polygon_set?.dispose();
         this.#circle_set?.dispose();
-        this.#polyline_set?.dispose();
+        this.#line_set?.dispose();
+        this.#outline_set?.dispose();
     }
 
     /**
      * Clear committed geometry
      */
     clear() {
-        this.#polygon_set?.dispose();
-        this.#circle_set?.dispose();
-        this.#polyline_set?.dispose();
+        this.dispose();
 
         this.#polygon_set = undefined;
         this.#circle_set = undefined;
-        this.#polyline_set = undefined;
+        this.#line_set = undefined;
+        this.#outline_set = undefined;
 
         this.#polygons = [];
         this.#circles = [];
         this.#lines = [];
+        this.#outlines = [];
     }
 
     /**
@@ -827,9 +638,17 @@ export class PrimitiveSet implements IDisposable {
     }
 
     /**
+     * Collect the outline of an area
+     */
+    add_outline(outline: Outline) {
+        this.#outlines.push(outline);
+    }
+
+    /**
      * Tesselate all collected primitives and upload their data to the GPU.
      */
     commit() {
+        const pill_shader = this.shader_programs.get(ShaderTypes.PillSet)!;
         if (this.#polygons.length) {
             this.#polygon_set = new PolygonSet(
                 this.gl,
@@ -840,28 +659,32 @@ export class PrimitiveSet implements IDisposable {
             this.#polygons = undefined!;
         }
         if (this.#lines.length) {
-            this.#polyline_set = new PolylineSet(
-                this.gl,
-                this.shader_programs.get(ShaderTypes.PolylineSet)!,
-            );
+            this.#line_set = new PillSet(this.gl, pill_shader);
             const plan = plan_cells(
                 this.#lines,
                 polyline_box,
                 (l) => l.points.length,
             );
-            const starts = this.#polyline_set.set(plan?.order ?? this.#lines);
-            if (plan) this.#polyline_set.ranges = build_ranges(plan, starts);
+            const starts = this.#line_set.set_lines(plan?.order ?? this.#lines);
+            if (plan) this.#line_set.ranges = build_ranges(plan, starts);
             this.#lines = undefined!;
         }
         if (this.#circles.length) {
-            this.#circle_set = new CircleSet(
-                this.gl,
-                this.shader_programs.get(ShaderTypes.CircleSet)!,
-            );
+            this.#circle_set = new PillSet(this.gl, pill_shader);
             const plan = plan_cells(this.#circles, circle_box);
-            const starts = this.#circle_set.set(plan?.order ?? this.#circles);
+            const starts = this.#circle_set.set_circles(
+                plan?.order ?? this.#circles,
+            );
             if (plan) this.#circle_set.ranges = build_ranges(plan, starts);
             this.#circles = undefined!;
+        }
+        if (this.#outlines.length) {
+            this.#outline_set = new OutlineSet(
+                this.gl,
+                pill_shader,
+                this.#outlines,
+            );
+            this.#outlines = undefined!;
         }
     }
 
@@ -869,51 +692,101 @@ export class PrimitiveSet implements IDisposable {
     get vertex_count() {
         return (
             (this.#polygon_set?.vertex_count ?? 0) +
-            (this.#polyline_set?.vertex_count ?? 0) +
-            (this.#circle_set?.vertex_count ?? 0)
-        );
-    }
-
-    /** Whether any set of this layer was split into culled ranges. */
-    get culled() {
-        return !!(
-            this.#polygon_set?.ranges ||
-            this.#polyline_set?.ranges ||
-            this.#circle_set?.ranges
+            (this.#line_set?.count ?? 0) * 4 +
+            (this.#circle_set?.count ?? 0) * 4 +
+            (this.#outline_set?.count ?? 0) * 4
         );
     }
 
     /**
      * Draw all the previously commit()ed primitives
-     * @param matrix - complete view/projection matrix
+     * @param frame - the camera and viewport
      * @param depth - used for depth testing
-     * @parama alpha - overrides the alpha for colors
+     * @param alpha - multiplies the alpha of the colors
      */
-    render(matrix: Matrix3, depth = 0, alpha = 1) {
+    render(frame: PillFrame, depth = 0, alpha = 1) {
+        const { matrix } = frame;
+        const tint = frame.tint
+            ? ([
+                  frame.tint.color.r,
+                  frame.tint.color.g,
+                  frame.tint.color.b,
+                  frame.tint.amount,
+              ] as const)
+            : ([0, 0, 0, 0] as const);
+        const scale =
+            Math.hypot(
+                matrix.elements[0]! * frame.half_viewport[0],
+                matrix.elements[1]! * frame.half_viewport[1],
+            ) || 0;
+        const outlines = this.#outline_set?.at(scale);
         // The world box this matrix shows, for culled sets only.
-        const view = this.culled ? view_box(matrix.inverse()) : undefined;
+        const culled =
+            this.#polygon_set?.ranges ||
+            this.#line_set?.ranges ||
+            this.#circle_set?.ranges ||
+            outlines?.ranges;
+        const view = culled ? view_box(matrix.inverse()) : undefined;
+
         if (this.#polygon_set) {
-            this.#polygon_set.shader.bind();
-            this.#polygon_set.shader["u_matrix"].mat3f(false, matrix.elements);
-            this.#polygon_set.shader["u_depth"].f1(depth);
-            this.#polygon_set.shader["u_alpha"].f1(alpha);
+            const { shader } = this.#polygon_set;
+            shader.bind();
+            shader["u_matrix"].mat3f(false, matrix.elements);
+            shader["u_depth"].f1(depth + DEPTH_RANGE);
+            shader["u_alpha"].f1(alpha);
+            shader["u_tint"].f4(...tint);
             this.#polygon_set.render(view);
         }
 
-        if (this.#circle_set) {
-            this.#circle_set.shader.bind();
-            this.#circle_set.shader["u_matrix"].mat3f(false, matrix.elements);
-            this.#circle_set.shader["u_depth"].f1(depth);
-            this.#circle_set.shader["u_alpha"].f1(alpha);
-            this.#circle_set.render(view);
+        const pills = [this.#circle_set, this.#line_set].filter((s) => !!s);
+        if (!pills.length && !outlines) return;
+
+        const shader = this.shader_programs.get(ShaderTypes.PillSet)!;
+        shader.bind();
+        shader["u_matrix"].mat3f(false, matrix.elements);
+        shader["u_half_viewport"].f2(...frame.half_viewport);
+        shader["u_pixel_ratio"].f1(frame.pixel_ratio);
+        shader["u_steps"].f1(COVERAGE_STEPS);
+        shader["u_depth_step"].f1(DEPTH_STEP);
+        shader["u_tint"].f4(...tint);
+        if (pills.length) {
+            shader["u_depth"].f1(depth);
+            shader["u_alpha"].f1(alpha);
+            this.#render_pills(shader, pills, view, true);
+        }
+        if (outlines) {
+            // Above the layer's fills.
+            shader["u_depth"].f1(depth + 2 * DEPTH_RANGE);
+            shader["u_alpha"].f1(alpha * OUTLINE_GAIN);
+            this.#render_pills(shader, [outlines], view, false);
+        }
+    }
+
+    /** See pill.frag.glsl for the passes. */
+    #render_pills(
+        shader: ShaderProgram,
+        sets: PillSet[],
+        view: Box | undefined,
+        measure: boolean,
+    ) {
+        const { gl } = this;
+        const draws = sets.map((set) => set.draws(view));
+        const drawn = draws.flat().reduce((sum, [, count]) => sum + count, 0);
+        if (!drawn) return;
+
+        const blended = this.state.blend;
+        if (measure && blended && drawn <= MEASURED_PILLS) {
+            gl.colorMask(false, false, false, false);
+            shader["u_measure"].f1(1);
+            sets.forEach((set, i) => set.render(draws[i]!));
+            gl.colorMask(true, true, true, true);
         }
 
-        if (this.#polyline_set) {
-            this.#polyline_set.shader.bind();
-            this.#polyline_set.shader["u_matrix"].mat3f(false, matrix.elements);
-            this.#polyline_set.shader["u_depth"].f1(depth);
-            this.#polyline_set.shader["u_alpha"].f1(alpha);
-            this.#polyline_set.render(view);
-        }
+        // Soft edges are blended whatever the layer's opacity.
+        this.state.blend = true;
+        shader["u_measure"].f1(0);
+        shader["u_opaque"].f1(blended ? 0 : 1);
+        sets.forEach((set, i) => set.render(draws[i]!));
+        this.state.blend = blended;
     }
 }

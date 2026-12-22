@@ -7,15 +7,10 @@
 import { Color } from "../../base/color";
 import { Angle, Matrix3, Vec2 } from "../../base/math";
 import { RenderLayer, Renderer } from "../renderer";
-import { Arc, Circle, Polygon, Polyline } from "../shapes";
+import { Arc, Circle, Outline, Polygon, Polyline } from "../shapes";
 import type { ShaderProgram } from "./helpers";
-import {
-    CircleSet,
-    PolygonSet,
-    PolylineSet,
-    PrimitiveSet,
-    ShaderTypes,
-} from "./vector";
+import { SmoothTarget } from "./smooth-target";
+import { PillSet, PolygonSet, PrimitiveSet, ShaderTypes } from "./vector";
 
 /**
  * WebGL2-based renderer
@@ -54,14 +49,20 @@ export class WebGL2Renderer extends Renderer {
      * Create and configure the WebGL2 context.
      */
     override async setup() {
-        const gl = this.canvas.getContext("webgl2", { alpha: false });
+        const gl = this.canvas.getContext("webgl2", {
+            alpha: false,
+            // Still frames are smoothed in #smooth_target instead.
+            antialias: false,
+        });
 
         if (gl == null) {
             throw new Error("Unable to create WebGL2 context");
         }
 
         this.gl = gl;
+        this.#smooth_target = new SmoothTarget(gl);
 
+        this.#blend = true;
         gl.enable(gl.BLEND);
         gl.blendEquation(gl.FUNC_ADD);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -69,8 +70,8 @@ export class WebGL2Renderer extends Renderer {
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.GREATER);
 
-        gl.clearColor(...this.background_color.to_array());
         gl.clearDepth(0);
+        gl.clearColor(...this.background_color.to_array());
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
         this.update_canvas_size();
@@ -80,12 +81,8 @@ export class WebGL2Renderer extends Renderer {
             await PolygonSet.load_shader(gl),
         );
         this.#shader_programs.set(
-            ShaderTypes.PolylineSet,
-            await PolylineSet.load_shader(gl),
-        );
-        this.#shader_programs.set(
-            ShaderTypes.CircleSet,
-            await CircleSet.load_shader(gl),
+            ShaderTypes.PillSet,
+            await PillSet.load_shader(gl),
         );
     }
 
@@ -95,12 +92,46 @@ export class WebGL2Renderer extends Renderer {
         for (const layer of this.layers) {
             layer.dispose();
         }
+        this.#smooth_target?.dispose();
+        this.#smooth_target = undefined;
         this.gl = undefined;
         this.#shader_programs.clear();
     }
 
+    #blend = true;
+
+    /**
+     * Whether drawing blends with what is below. Off for an opaque layer:
+     * the same picture for less work.
+     */
+    get blend(): boolean {
+        return this.#blend;
+    }
+
+    set blend(on: boolean) {
+        if (on === this.#blend || !this.gl) return;
+        this.#blend = on;
+        if (on) this.gl.enable(this.gl.BLEND);
+        else this.gl.disable(this.gl.BLEND);
+    }
+
+    override set background_color(color: Color) {
+        super.background_color = color;
+        // Inset views clear with this too (viewers/board/board-view.ts).
+        this.gl?.clearColor(...this.background_color.to_array());
+    }
+
+    override get background_color(): Color {
+        return super.background_color;
+    }
+
     #size_dirty = true;
     #size_observer?: ResizeObserver;
+
+    /** Device pixels per CSS pixel. */
+    get pixel_ratio(): number {
+        return Math.min(window.devicePixelRatio || 1, 2);
+    }
 
     override update_canvas_size() {
         if (!this.gl) {
@@ -119,7 +150,7 @@ export class WebGL2Renderer extends Renderer {
             this.#size_observer.observe(this.canvas);
         }
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = this.pixel_ratio;
         const rect = this.canvas.getBoundingClientRect();
         const logical_w = rect.width;
         const logical_h = rect.height;
@@ -150,6 +181,8 @@ export class WebGL2Renderer extends Renderer {
 
         this.canvas.width = pixel_w;
         this.canvas.height = pixel_h;
+        // Made again at the new size by the next still frame.
+        this.#smooth_target?.dispose();
 
         this.gl.viewport(0, 0, pixel_w, pixel_h);
         this.projection_matrix = Matrix3.orthographic(logical_w, logical_h);
@@ -166,7 +199,32 @@ export class WebGL2Renderer extends Renderer {
             this.update_canvas_size();
         }
 
-        this.gl.clear(this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT);
+        this.begin_frame(this.canvas.width, this.canvas.height);
+    }
+
+    #smooth_target?: SmoothTarget;
+    /** The size of the frame being drawn smoothly, if one is. */
+    #smooth_frame?: [number, number];
+
+    /**
+     * Start a frame in the bottom left `width` by `height` device pixels of
+     * the canvas. It is there once finish_frame() has been called.
+     */
+    begin_frame(width: number, height: number) {
+        const gl = this.gl!;
+        // A frame that threw may have left the smooth target bound.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.#smooth_frame =
+            !this.moving && this.#smooth_target?.bind(width, height)
+                ? [width, height]
+                : undefined;
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    }
+
+    override finish_frame() {
+        if (!this.#smooth_frame) return;
+        this.#smooth_target?.resolve(...this.#smooth_frame);
+        this.#smooth_frame = undefined;
     }
 
     override start_layer(name: string, depth = 0) {
@@ -174,7 +232,7 @@ export class WebGL2Renderer extends Renderer {
         this.#active_layer = new WebGL2RenderLayer(
             this,
             name,
-            new PrimitiveSet(this.gl, this.#shader_programs),
+            new PrimitiveSet(this.gl, this.#shader_programs, this),
         );
     }
 
@@ -271,6 +329,13 @@ export class WebGL2Renderer extends Renderer {
         this.#active_layer!.geometry.add_polygon(polygon);
     }
 
+    override outline(outline: Outline): void {
+        const prepped = super.prep_outline(outline);
+        if (prepped.color) {
+            this.#active_layer!.geometry.add_outline(prepped);
+        }
+    }
+
     override get layers(): Iterable<RenderLayer> {
         const layers = this.#layers;
         return {
@@ -314,14 +379,24 @@ class WebGL2RenderLayer extends RenderLayer {
 
     render(transform: Matrix3, depth: number, global_alpha = 1) {
         const gl = this.renderer.gl!;
-        const total_transform =
-            this.renderer.projection_matrix.multiply(transform);
+        const projection = this.renderer.projection_matrix;
+        const pixel_ratio = this.renderer.pixel_ratio;
+        const frame = {
+            matrix: projection.multiply(transform),
+            // The projection maps the viewport's CSS size to clip space.
+            half_viewport: [
+                pixel_ratio / Math.abs(projection.elements[0]!),
+                pixel_ratio / Math.abs(projection.elements[4]!),
+            ] as [number, number],
+            pixel_ratio,
+            tint: this.tint,
+        };
 
         if (this.composite_operation != "source-over") {
             gl.blendFunc(gl.ONE_MINUS_DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
         }
 
-        this.geometry.render(total_transform, depth, global_alpha);
+        this.geometry.render(frame, depth, global_alpha);
 
         if (this.composite_operation != "source-over") {
             gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

@@ -4,6 +4,7 @@
     Full text available at: https://opensource.org/licenses/MIT
 */
 
+import { zone_outline, type ZoneOutline } from "./zone-outline";
 import type { CrossHightAble } from "../base/cross_highlight_able";
 import {
     Angle,
@@ -537,6 +538,14 @@ export class Zone implements BoardNode {
     get layer_names(): string[] {
         if (this.layers?.length) return this.layers;
         return this.layer ? [this.layer] : [];
+    }
+
+    /**
+     * Whether this is the flare where a track meets a pad, a via or a thinner
+     * track. KiCad stores those as zones, under a name of its own.
+     */
+    get is_teardrop(): boolean {
+        return this.name?.startsWith("$teardrop_") ?? false;
     }
 
     get bbox() {
@@ -1674,6 +1683,20 @@ export class FilledPolygon extends Poly {
 
     /** Bounds of `points`, set with `triangles`. */
     triangles_bbox?: BBox;
+
+    #outline?: ZoneOutline;
+
+    /**
+     * The fill's edges, holes included. The project loader sets it from a
+     * worker for large fills; the others are done here on first use.
+     */
+    get outline(): ZoneOutline {
+        return (this.#outline ??= zone_outline(this.coords));
+    }
+
+    set outline(outline: ZoneOutline | undefined) {
+        this.#outline = outline;
+    }
 }
 
 export class GrPoly extends Poly {

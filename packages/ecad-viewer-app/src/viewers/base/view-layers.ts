@@ -8,6 +8,7 @@ import { iterable_as_array } from "../../base/array";
 import type { IDisposable } from "../../base/disposable";
 import { BBox, Vec2 } from "../../base/math";
 import { Color, RenderLayer } from "../../graphics";
+import type { LayerTint } from "../../graphics/renderer";
 
 /**
  * Common view layer names across all viewers.
@@ -16,6 +17,7 @@ export enum ViewLayerNames {
     overlay = ":Overlay",
     selection_bg = ":SelectionBG",
     selection_fg = ":SelectionFG",
+    selection_under = ":SelectionUnder",
     drawing_sheet = ":DrawingSheet",
     selection_mask = ":SelectionMask",
     grid = ":Grid",
@@ -169,6 +171,7 @@ export class ViewLayerSet implements IDisposable {
     #overlay: ViewLayer;
     #selection_bg: ViewLayer;
     #selection_fg: ViewLayer;
+    #selection_under: ViewLayer;
     #selection_mask: ViewLayer;
     #extension_layers = new Map<
         ExtensionLayerPlacement,
@@ -200,6 +203,13 @@ export class ViewLayerSet implements IDisposable {
         this.#selection_fg = new ViewLayer(
             this,
             ViewLayerNames.selection_fg,
+            true,
+            false,
+            Color.white,
+        );
+        this.#selection_under = new ViewLayer(
+            this,
+            ViewLayerNames.selection_under,
             true,
             false,
             Color.white,
@@ -279,6 +289,8 @@ export class ViewLayerSet implements IDisposable {
 
         yield this.#selection_fg;
 
+        yield this.#selection_under;
+
         yield this.#selection_mask;
 
         yield this.#overlay;
@@ -348,6 +360,11 @@ export class ViewLayerSet implements IDisposable {
         return this.#selection_fg;
     }
 
+    /** What the items on the selection mask must cover. */
+    get selection_under() {
+        return this.#selection_under;
+    }
+
     get selection_mask() {
         return this.#selection_mask;
     }
@@ -378,6 +395,11 @@ export class ViewLayerSet implements IDisposable {
         }
     }
 
+    /** What to tint in the frame about to be drawn. */
+    tints(): ReadonlyMap<ViewLayer, LayerTint> | null {
+        return null;
+    }
+
     /** Whether `layer` is one of the document's own layers (not an overlay or selection layer). */
     is_content_layer(layer: ViewLayer): boolean {
         return this.#layer_map.get(layer.name) === layer;
@@ -391,6 +413,7 @@ export class ViewLayerSet implements IDisposable {
         return (
             layer === this.#selection_bg ||
             layer === this.#selection_fg ||
+            layer === this.#selection_under ||
             layer === this.#selection_mask
         );
     }

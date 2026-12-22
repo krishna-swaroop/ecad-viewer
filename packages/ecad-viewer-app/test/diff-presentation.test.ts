@@ -525,6 +525,20 @@ suite("native diff presentation", () => {
         ).to.deep.equal([newInstance]);
     });
 
+    test("context on a see-through layer is greyed but not faded again", () => {
+        const page = Color.from_css("#131218");
+        const source = Color.from_css("#C83434");
+        const solid = apply_diff_color(source, "unchanged", page);
+        const zone = apply_diff_color(source, "unchanged", page, true);
+        expect(zone.a).to.equal(source.a);
+        expect(solid.a).to.be.below(zone.a);
+        expect([zone.r, zone.g, zone.b]).to.deep.equal([
+            solid.r,
+            solid.g,
+            solid.b,
+        ]);
+    });
+
     test("renders unchanged context as subdued monochrome", () => {
         const copper = Color.from_css("rgba(200, 50, 40, 1)");
         const darkContext = apply_diff_color(
@@ -546,7 +560,8 @@ suite("native diff presentation", () => {
             Math.min(lightContext.r, lightContext.g, lightContext.b);
         expect(darkRange).to.be.lessThan(0.001);
         expect(lightRange).to.be.lessThan(0.001);
-        expect(darkContext.a).to.be.closeTo(0.55, 0.001);
+        // More of it on a dark page, where grey shows less.
+        expect(darkContext.a).to.be.closeTo(0.7, 0.001);
         expect(lightContext.a).to.be.closeTo(0.55, 0.001);
         expect(darkContext.r).to.not.equal(lightContext.r);
     });

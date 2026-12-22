@@ -241,6 +241,8 @@ export interface EcadPcbViewState {
     objectOpacity: Record<"tracks" | "vias" | "pads" | "zones", number>;
     objectVisibility: Record<EcadPcbObjectVisibilityKind, boolean>;
     highlightTracks: boolean;
+    /** Whether copper is coloured by its layer or by its net. */
+    colorMode: "layer" | "net";
 }
 
 /**
@@ -3471,6 +3473,14 @@ export class ECadViewer extends KCUIElement implements InputContainer {
     ): void {
         this.#safe_board_viewer()?.set_host_object_visibility(kind, visible);
         this.#emit_view_state_change();
+    }
+
+    /** Colour copper by its layer (the default) or by its net. */
+    public setPcbColorMode(mode: "layer" | "net"): boolean {
+        const changed =
+            this.#safe_board_viewer()?.set_color_mode(mode) ?? false;
+        if (changed) this.#emit_view_state_change();
+        return changed;
     }
 
     public setPcbTrackHighlight(enabled: boolean): void {

@@ -7,7 +7,7 @@
 import type { CrossHightAble } from "../../base/cross_highlight_able";
 import { Logger } from "../../base/log";
 import { BBox, Matrix3, Vec2 } from "../../base/math";
-import { Color, Renderer } from "../../graphics";
+import { Renderer } from "../../graphics";
 import { WebGL2Renderer } from "../../graphics/webgl";
 import type { BoardTheme } from "../../kicad";
 import * as board_items from "../../kicad/board";
@@ -40,6 +40,7 @@ import {
     type LabelLayout,
     type NetLabelOptions,
 } from "./net-label-painter";
+import type { CopperColorMode } from "./net-colors";
 import { BoardPainter } from "./painter";
 import { render_board_view, type BoardViewOptions } from "./board-view";
 import {
@@ -48,7 +49,8 @@ import {
 } from "./diff-layers";
 const log = new Logger("pcb:viewer");
 
-export const ZONE_DEFAULT_OPACITY = 0.6;
+/** Of the fills; their outlines are drawn at a multiple of it. */
+export const ZONE_DEFAULT_OPACITY = 0.28;
 
 function same_set(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
     if (a.size !== b.size) return false;
@@ -154,10 +156,48 @@ export class BoardViewer extends DocumentViewer<
         return labels;
     }
 
+    /** Outlives scenes, like the label toggles. */
+    #color_mode: CopperColorMode = "layer";
+
+    public get color_mode(): CopperColorMode {
+        return this.#color_mode;
+    }
+
+    /** Colour copper by its layer or by its net. Returns whether it changed. */
+    public set_color_mode(mode: CopperColorMode): boolean {
+        if (mode !== "layer" && mode !== "net") return false;
+        if (mode === this.#color_mode) return false;
+        this.#color_mode = mode;
+        this.draw();
+        return true;
+    }
+
+    /** The board to take net colours from; a comparison has its own colours. */
+    get #net_colored(): board_items.KicadPCB | null {
+        return this.#color_mode === "net" && !this.diff_presentation
+            ? this.board
+            : null;
+    }
+
+    /**
+     * Bring the scene on screen up to the chosen colours. Checked on every
+     * draw, since a cached scene may come back in the colours it left with.
+     */
+    #apply_color_mode() {
+        if (!this.document || !this.layers || !this.painter) return;
+        const net_colored = this.#net_colored;
+        if (this.painter.net_colored === net_colored) return;
+        this.painter.net_colored = net_colored;
+        (this.layers as LayerSet).net_colored = !!net_colored;
+        this.painter.repaint_copper();
+        if (this.#highlighted_nets.size) this.#paint_highlight();
+    }
+
     public override draw(): void {
         if (!this.viewport) {
             return;
         }
+        this.#apply_color_mode();
         const labels = this.#net_labels_for_current_scene();
         if (labels) {
             labels.options = this.#net_label_options;
@@ -820,6 +860,7 @@ export class BoardViewer extends DocumentViewer<
                 trackNetNames: this.#net_label_options.trackNetNames,
             },
             highlightTracks: this.#highlighted_track,
+            colorMode: this.#color_mode,
         };
     }
 
@@ -1057,7 +1098,7 @@ export class BoardViewer extends DocumentViewer<
 
     protected override create_renderer(canvas: HTMLCanvasElement): Renderer {
         const renderer = new WebGL2Renderer(canvas);
-        renderer.background_color = Color.gray;
+        renderer.background_color = this.theme.background;
         return renderer;
     }
 
@@ -1068,11 +1109,21 @@ export class BoardViewer extends DocumentViewer<
             this.theme,
         );
         painter.active_variant = this.#variant;
+        painter.net_colored = this.#net_colored;
         return painter;
+    }
+
+    public override paint() {
+        super.paint();
+        // Dark under a design block too: board colours are made for it.
+        if (this.document) {
+            this.renderer.background_color = this.theme.background;
+        }
     }
 
     protected override create_layer_set() {
         const layers = new LayerSet(this.board, this.theme);
+        layers.net_colored = !!this.#net_colored;
 
         for (const zone of layers.zone_layers())
             zone.opacity = ZONE_DEFAULT_OPACITY;

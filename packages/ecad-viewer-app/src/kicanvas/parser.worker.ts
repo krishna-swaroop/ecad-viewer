@@ -4,6 +4,7 @@ import {
     triangulate_flat,
     triangulation_ready,
 } from "../graphics/webgl/triangulate";
+import { zone_outline } from "../kicad/zone-outline";
 
 /** A parsed file, and whether its text needs the CJK glyph set. */
 export type ParseResult = { pod: any; has_cjk: boolean };
@@ -74,14 +75,21 @@ export class ParserWorker {
     /**
      * Triangulate rings (interleaved xy) exactly as the WebGL tesselator
      * would, so large zone fills are done here, in parallel, instead of one
-     * after another on the main thread during paint. Results are transferred.
+     * after another on the main thread during paint. Each ring's outline, for
+     * drawing its edge, comes with it. Results are transferred.
      */
-    async triangulate_rings(rings: Float64Array[]) {
+    async prepare_fills(rings: Float64Array[]) {
         await triangulation_ready();
-        const out = rings.map((ring) => triangulate_flat(ring));
+        const out = rings.map((ring) => ({
+            triangles: triangulate_flat(ring),
+            outline: zone_outline(ring),
+        }));
         return transfer(
             out,
-            out.map((v) => v.buffer as ArrayBuffer),
+            out.flatMap(({ triangles, outline }) => [
+                triangles.buffer as ArrayBuffer,
+                ...outline.map((l) => l.segments.buffer as ArrayBuffer),
+            ]),
         );
     }
 

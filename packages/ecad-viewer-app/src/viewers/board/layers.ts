@@ -6,6 +6,7 @@
 
 import { Color } from "../../base/color";
 import { is_string } from "../../base/types";
+import type { LayerTint } from "../../graphics/renderer";
 import { KicadPCB, type BoardTheme } from "../../kicad";
 import {
     ViewLayerNames as BaseLayerNames,
@@ -198,6 +199,15 @@ export const NetLabelColors = {
     via: new Color(1, 1, 1, 1),
 } as const;
 
+/** A pad is its layer's copper, this far towards a near-white. */
+const PAD_HIGHLIGHT = Color.from_css("#f2f4f7");
+const PAD_LIGHTENING = 0.25;
+
+/** The colour of a pad on copper of the given colour. */
+export function pad_color(copper: Color): Color {
+    return PAD_HIGHLIGHT.mix(copper, PAD_LIGHTENING).with_alpha(copper.a);
+}
+
 export enum FabVirtualLayerNames {
     hidden_text = "hidden_text",
     fp_value = "fp_value",
@@ -224,6 +234,22 @@ function is_virtual_for(physical_layer: string, layer_name: string) {
 export function is_copper(name: string) {
     return name.endsWith(".Cu");
 }
+
+/** Layers whose shapes are copper, and so belong to a net. */
+export function is_net_layer(name: string): boolean {
+    return (
+        is_copper(name) ||
+        name === LayerNames.via_holewalls ||
+        name === LayerNames.pad_holewalls ||
+        /^:.+\.Cu:(?:Zones|Pads|BBViaHoleWalls)$/.test(name)
+    );
+}
+
+/**
+ * How far copper under the frontmost copper layer sinks into the board when
+ * colours tell nets apart, and so no longer tell layers apart.
+ */
+const RECEDE = 0.55;
 
 export function pad_has_copper(pad: { layers: readonly string[] }) {
     return pad.layers.some(is_copper);
@@ -305,6 +331,9 @@ export function custom_layer_names(
  * Board view layer set
  */
 export class LayerSet extends BaseLayerSet {
+    /** Set by the viewer: the copper is painted in its nets' colours. */
+    net_colored = false;
+
     /**
      * Create a new LayerSet
      */
@@ -447,23 +476,11 @@ export class LayerSet extends BaseLayerSet {
                         this,
                         virtual_layer_for(
                             layer_name,
-                            CopperVirtualLayerNames.zones,
-                        ),
-                        () => this.by_name(layer_name)!.visible,
-                        false,
-                        this.color_for(layer_name),
-                    ),
-                );
-                this.add(
-                    new ViewLayer(
-                        this,
-                        virtual_layer_for(
-                            layer_name,
                             CopperVirtualLayerNames.pads,
                         ),
                         () => this.by_name(layer_name)!.visible,
                         false,
-                        this.color_for(layer_name),
+                        pad_color(this.color_for(layer_name)),
                     ),
                 );
             }
@@ -494,17 +511,69 @@ export class LayerSet extends BaseLayerSet {
                     this.color_for(layer_name),
                 ),
             );
+
+            // Under this copper's tracks and pads, whose edges its outline
+            // would otherwise cross.
+            if (is_copper(layer_name)) {
+                this.add(
+                    new ViewLayer(
+                        this,
+                        virtual_layer_for(
+                            layer_name,
+                            CopperVirtualLayerNames.zones,
+                        ),
+                        () => this.by_name(layer_name)!.visible,
+                        false,
+                        this.color_for(layer_name),
+                    ),
+                );
+            }
         }
+    }
+
+    /**
+     * In net colours the frontmost copper in view stands out and the rest
+     * recedes. Net colours are bright, so labels are dark on the front
+     * copper, and light on what has receded.
+     */
+    override tints(): ReadonlyMap<ViewLayer, LayerTint> | null {
+        if (!this.net_colored) return null;
+        const copper = CopperLayerNames.map((name) =>
+            this.by_name(name),
+        ).filter((layer) => layer?.visible);
+        const front = copper.find((layer) => layer!.highlighted) ?? copper[0];
+        const tints = new Map<ViewLayer, LayerTint>();
+        const receding = { color: this.substrate_color(), amount: RECEDE };
+        const dark = { color: NetLabelColors.dark, amount: 1 };
+        const light = { color: NetLabelColors.light, amount: 1 };
+        const { zones, pads, netnames } = CopperVirtualLayerNames;
+        for (const layer of copper) {
+            const { name } = layer!;
+            const labels = this.by_name(virtual_layer_for(name, netnames));
+            if (labels) tints.set(labels, layer === front ? dark : light);
+            if (layer === front) continue;
+            tints.set(layer!, receding);
+            for (const kind of [zones, pads]) {
+                const part = this.by_name(virtual_layer_for(name, kind));
+                if (part) tints.set(part, receding);
+            }
+        }
+        return tints;
+    }
+
+    /** Colour of a label layer's text on highlighted copper. */
+    highlighted_label_color(layer: ViewLayer): Color {
+        return this.net_colored && /\.Cu:/.test(layer.name)
+            ? NetLabelColors.dark
+            : layer.color;
     }
 
     color_for(layer_name: string): Color {
         const color = this.color_for_impl(layer_name);
-
-        if (!is_copper(layer_name)) {
-            color.a = 0.8;
-        }
-
-        return color;
+        const solid =
+            is_copper(layer_name) ||
+            HoleLayerNames.includes(layer_name as LayerNames);
+        return color.with_alpha(solid ? color.a : 0.8);
     }
 
     /**
@@ -552,12 +621,12 @@ export class LayerSet extends BaseLayerSet {
                 return (this.theme["worksheet"] as Color) ?? Color.white;
             case LayerNames.non_plated_holes:
                 return (this.theme["non_plated_hole"] as Color) ?? Color.white;
+            // Holes show the board's body, as if nothing were drawn there.
             case LayerNames.via_holes:
-                return (this.theme["via_hole"] as Color) ?? Color.white;
+            case LayerNames.pad_holes:
+                return this.substrate_color();
             case LayerNames.via_holewalls:
                 return (this.theme["via_through"] as Color) ?? Color.white;
-            case LayerNames.pad_holes:
-                return (this.theme["background"] as Color) ?? Color.white;
             case LayerNames.pad_holewalls:
                 return (this.theme["pad_through_hole"] as Color) ?? Color.white;
         }

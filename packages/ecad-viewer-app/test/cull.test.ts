@@ -7,6 +7,7 @@ import { BoardParser } from "kicad-parser";
 import { BBox, Matrix3 } from "../src/base/math";
 import {
     build_ranges,
+    cull_segments,
     cull_settings,
     cull_stats,
     cull_triangles,
@@ -25,6 +26,27 @@ const box = (x: number, y: number, w = 1, h = 1): Box => ({
     y0: y,
     x1: x + w,
     y1: y + h,
+});
+
+suite("cull: segments", () => {
+    test("reordering keeps each segment with its colour", () => {
+        const n = 20_000;
+        const segments = new Float32Array(n * 4);
+        const colors = new Uint32Array(n);
+        for (let i = 0; i < n; i++) {
+            const x = (i * 37) % 200;
+            const y = Math.floor(i / 200);
+            segments.set([x, y, x + 1, y], i * 4);
+            colors[i] = y * 200 + x;
+        }
+        const ranges = cull_segments(segments, colors)!;
+        expect(ranges).to.not.equal(null);
+        expect(ranges.reduce((sum, r) => sum + r.count, 0)).to.equal(n);
+        for (let i = 0; i < n; i++) {
+            const [x, y] = [segments[i * 4]!, segments[i * 4 + 1]!];
+            if (colors[i] !== y * 200 + x) throw new Error(`segment ${i}`);
+        }
+    });
 });
 
 suite("cull: planning", () => {

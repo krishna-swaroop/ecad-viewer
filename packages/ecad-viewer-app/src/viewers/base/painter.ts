@@ -228,8 +228,15 @@ export class DocumentPainter {
 
         this.#paint_status_stack.push(status);
         if (presentation?.colorizeChanges && !bypass) {
+            // Schematic layers leave opacity unset.
+            const translucent = (layer.opacity ?? 1) < 1;
             this.gfx.color_transform = (color) =>
-                apply_diff_color(color, status, this.theme.background);
+                apply_diff_color(
+                    color,
+                    status,
+                    this.theme.background,
+                    translucent,
+                );
         }
         try {
             painter.paint(layer, item, ...rest);

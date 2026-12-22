@@ -483,8 +483,9 @@ export class NetLabelLayers {
             if (nets?.has(candidate.net)) {
                 const layer = this.layer_set.by_name(candidate.layer);
                 if (!layer?.visible) continue;
+                const color = this.layer_set.highlighted_label_color(layer);
                 for (const layout of layouts)
-                    emphasized.push({ layout, color: layer.color });
+                    emphasized.push({ layout, color });
             }
         }
 
