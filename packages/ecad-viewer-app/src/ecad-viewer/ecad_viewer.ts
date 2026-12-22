@@ -2862,6 +2862,7 @@ export class ECadViewer extends KCUIElement implements InputContainer {
         if (!v) return null;
         const pad = opts?.pad ?? 20;
         const bbox =
+            v.symbol_bounds?.(uuid) ??
             v.schematic_renderer?.get_item_bbox?.(uuid) ??
             v.get_item_bbox?.(uuid) ??
             null;

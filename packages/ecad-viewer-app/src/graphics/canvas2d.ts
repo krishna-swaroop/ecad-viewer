@@ -115,7 +115,11 @@ export class Canvas2DRenderer extends Renderer {
     override end_bbox(context: any): BBox {
         const bb = super.end_bbox(context);
         if ("uuid" in context && typeof context.uuid === "string") {
-            this.#bboxes.set(context.uuid, bb);
+            // An item is painted once a layer, and may draw nothing on the
+            // last: that leaves no box, not an empty one at the origin.
+            if (bb.valid || !this.#bboxes.has(context.uuid)) {
+                this.#bboxes.set(context.uuid, bb);
+            }
         }
         this.#scene_bbox = BBox.combine([this.#scene_bbox, bb]);
         return bb;

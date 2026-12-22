@@ -729,6 +729,14 @@ export class SchematicViewer extends DocumentViewer<
         this.draw();
     }
 
+    /** All a symbol draws, on every layer: what to frame when it is found. */
+    public symbol_bounds(uuid: string): BBox | null {
+        const symbol = this.document?.symbols.get(uuid);
+        if (!symbol) return null;
+        const bounds = BBox.combine(this.layers.query_item_bboxes(symbol));
+        return bounds.valid ? bounds : null;
+    }
+
     public zoom_fit_item(uuid: string) {
         const sheet = this.document?.sheets?.find((s) => s.uuid === uuid);
         const recorded = this.schematic_renderer.get_item_bbox(uuid);
