@@ -24,6 +24,7 @@
 import { Color } from "../../base/color";
 import type { IDisposable } from "../../base/disposable";
 import { Matrix3, Vec2 } from "../../base/math";
+import type { LayerTint } from "../renderer";
 import { Circle, Outline, Polygon, Polyline } from "../shapes";
 import { triangulate } from "./triangulate";
 import {
@@ -89,6 +90,7 @@ export interface PillFrame {
     half_viewport: [number, number];
     /** Device pixels per CSS pixel. */
     pixel_ratio: number;
+    tint?: LayerTint | null;
 }
 
 /** Whether the layer being drawn is blended; see WebGL2Renderer.blend. */
@@ -704,6 +706,14 @@ export class PrimitiveSet implements IDisposable {
      */
     render(frame: PillFrame, depth = 0, alpha = 1) {
         const { matrix } = frame;
+        const tint = frame.tint
+            ? ([
+                  frame.tint.color.r,
+                  frame.tint.color.g,
+                  frame.tint.color.b,
+                  frame.tint.amount,
+              ] as const)
+            : ([0, 0, 0, 0] as const);
         const scale =
             Math.hypot(
                 matrix.elements[0]! * frame.half_viewport[0],
@@ -724,6 +734,7 @@ export class PrimitiveSet implements IDisposable {
             shader["u_matrix"].mat3f(false, matrix.elements);
             shader["u_depth"].f1(depth + DEPTH_RANGE);
             shader["u_alpha"].f1(alpha);
+            shader["u_tint"].f4(...tint);
             this.#polygon_set.render(view);
         }
 
@@ -737,6 +748,7 @@ export class PrimitiveSet implements IDisposable {
         shader["u_pixel_ratio"].f1(frame.pixel_ratio);
         shader["u_steps"].f1(COVERAGE_STEPS);
         shader["u_depth_step"].f1(DEPTH_STEP);
+        shader["u_tint"].f4(...tint);
         if (pills.length) {
             shader["u_depth"].f1(depth);
             shader["u_alpha"].f1(alpha);

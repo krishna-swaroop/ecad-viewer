@@ -9,6 +9,8 @@ import { Vec2 } from "../src/base/math";
 import type { WebGL2Renderer } from "../src/graphics/webgl";
 import { KicadPCB } from "../src/kicad";
 import themes from "../src/kicanvas/themes";
+import { LayerNames } from "../src/viewers/board/layers";
+import { is_ground_net, net_color } from "../src/viewers/board/net-colors";
 import { BoardViewer } from "../src/viewers/board/viewer";
 
 const BOARD = `
@@ -23,11 +25,13 @@ const BOARD = `
   )
   (net 0 "")
   (net 1 "VBUS")
+  (net 2 "GND")
   (gr_rect (start 0 0) (end 40 30) (layer "Edge.Cuts") (width 0.1))
   (footprint "R_0805" (layer "F.Cu") (at 10 10) (uuid "fp-r1")
     (pad "1" smd rect (at 0 0) (size 4 4) (layers "F.Cu") (net 1 "VBUS") (uuid "r1-1"))
   )
   (segment (start 20 5) (end 20 25) (width 2) (layer "F.Cu") (net 1) (uuid "seg-f"))
+  (segment (start 4 25) (end 14 25) (width 2) (layer "B.Cu") (net 2) (uuid "seg-b"))
   (via (at 30 15) (size 4) (drill 2) (layers "F.Cu" "B.Cu") (net 1) (uuid "via-1"))
 )
 `;
@@ -121,6 +125,48 @@ suite("board look", function () {
         }
     });
 
+    const close = (actual: number[], expected: number[]) =>
+        actual.forEach((v, i) => expect(v).to.be.closeTo(expected[i]!, 3));
+    const bytes = (name: string) => {
+        const { r, g, b } = net_color(name);
+        return [r, g, b].map((v) => v * 255);
+    };
+
+    test("copper takes its net's colour, and its layer's again", () => {
+        const layered = pixel(20.7, 7.3);
+        expect(viewer.set_color_mode("net")).to.equal(true);
+        expect(viewer.set_color_mode("net")).to.equal(false);
+        expect(viewer.get_host_view_state().colorMode).to.equal("net");
+        close(pixel(20.7, 7.3), bytes("VBUS"));
+        close(pixel(31.5, 15), bytes("VBUS"));
+
+        viewer.set_color_mode("layer");
+        close(pixel(20.7, 7.3), layered);
+    });
+
+    test("in net colours, copper under the front layer in view recedes", () => {
+        viewer.set_color_mode("net");
+        const sum = (c: number[]) => c.reduce((a, b) => a + b, 0);
+        const under = pixel(13, 24.5);
+        expect(sum(under)).to.be.below(sum(bytes("GND")) * 0.7);
+
+        viewer.set_host_layer_visibility(LayerNames.f_cu, false);
+        close(pixel(13, 24.5), bytes("GND"));
+    });
+
+    test("changing colours keeps the view as the user set it", () => {
+        viewer.set_host_layer_visibility(LayerNames.b_cu, false);
+        viewer.set_host_object_opacity("zones", 0.5);
+        viewer.set_highlighted_nets([1]);
+        viewer.set_color_mode("net");
+        const state = viewer.get_host_view_state();
+        const back = state.layers.find((l) => l.name === "B.Cu");
+        expect(back!.visible).to.equal(false);
+        expect(state.objectOpacity.zones).to.equal(0.5);
+        expect([...viewer.highlighted_nets]).to.deep.equal([1]);
+        close(pixel(20.7, 7.3), bytes("VBUS"));
+    });
+
     test("only a moving camera's frames skip smoothing, then one is smooth", async () => {
         const { camera } = viewer.viewport;
         const { renderer } = viewer;
@@ -140,5 +186,29 @@ suite("board look", function () {
         await new Promise((resolve) => setTimeout(resolve, 120));
         await frame();
         expect(renderer.moving).to.equal(false);
+    });
+});
+
+suite("net colours", () => {
+    test("grounds are told by name", () => {
+        for (const name of ["GND", "/psu/AGND", "GNDA", "GND_1", "PWR_GND"]) {
+            expect(is_ground_net(name), name).to.equal(true);
+        }
+        for (const name of ["VBUS", "GNDSENSE_OUT_P", "Net-(U1-GND_EN)"]) {
+            expect(is_ground_net(name), name).to.equal(false);
+        }
+    });
+
+    test("neighbours in a bus do not look alike", () => {
+        for (let i = 0; i < 31; i++) {
+            const a = net_color(`DATA${i}`);
+            const b = net_color(`DATA${i + 1}`);
+            const apart = Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+            expect(apart, `DATA${i}`).to.be.above(0.3);
+        }
+    });
+
+    test("no net and an unconnected pin look the same", () => {
+        expect(net_color("unconnected-(U1-Pad3)")).to.equal(net_color(""));
     });
 });

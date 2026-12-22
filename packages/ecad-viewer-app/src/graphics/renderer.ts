@@ -515,8 +515,16 @@ export abstract class Renderer implements IDisposable {
     }
 }
 
+/** A colour a whole layer is drawn towards, and how far, from 0 to 1. */
+export interface LayerTint {
+    color: Color;
+    amount: number;
+}
+
 export abstract class RenderLayer implements IDisposable {
     composite_operation: GlobalCompositeOperation = "source-over";
+    /** Applied as the layer is drawn, so it can change with the view. */
+    tint: LayerTint | null = null;
 
     constructor(
         public readonly renderer: Renderer,

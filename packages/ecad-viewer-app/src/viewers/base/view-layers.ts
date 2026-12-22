@@ -8,6 +8,7 @@ import { iterable_as_array } from "../../base/array";
 import type { IDisposable } from "../../base/disposable";
 import { BBox, Vec2 } from "../../base/math";
 import { Color, RenderLayer } from "../../graphics";
+import type { LayerTint } from "../../graphics/renderer";
 
 /**
  * Common view layer names across all viewers.
@@ -376,6 +377,11 @@ export class ViewLayerSet implements IDisposable {
                 l.highlighted = false;
             }
         }
+    }
+
+    /** What to tint in the frame about to be drawn. */
+    tints(): ReadonlyMap<ViewLayer, LayerTint> | null {
+        return null;
     }
 
     /** Whether `layer` is one of the document's own layers (not an overlay or selection layer). */

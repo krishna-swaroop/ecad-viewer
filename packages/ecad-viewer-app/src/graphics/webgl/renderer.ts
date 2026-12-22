@@ -387,6 +387,7 @@ class WebGL2RenderLayer extends RenderLayer {
                 pixel_ratio / Math.abs(projection.elements[4]!),
             ] as [number, number],
             pixel_ratio,
+            tint: this.tint,
         };
 
         if (this.composite_operation != "source-over") {

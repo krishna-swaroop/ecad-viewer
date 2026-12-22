@@ -27,6 +27,8 @@ import {
     ViewLayer,
     copper_layers_between,
     is_copper,
+    is_net_layer,
+    pad_color,
     virtual_layer_for,
 } from "./layers";
 import type { BoardTheme } from "../../kicad";
@@ -38,6 +40,7 @@ import {
 import { BoardSubstrate } from "./board-substrate";
 import { FootprintPainter } from "./footprint-painter";
 import { BoardItemPainter } from "./painter-base";
+import { net_color } from "./net-colors";
 import { PadPainter } from "./pad-painter";
 import { ZonePainter } from "./zone-painter";
 
@@ -732,6 +735,68 @@ export class BoardPainter extends DocumentPainter {
             document instanceof board_items.KicadPCB
         ) {
             yield BoardSubstrate.for_board(document);
+        }
+    }
+
+    /** The board whose nets colour its copper, or null for layer colours. */
+    net_colored: board_items.KicadPCB | null = null;
+
+    #net_colors = new Map<number, Color>();
+
+    /** The colour an item takes from its net on `layer`, if it takes one. */
+    #net_color_for(layer: ViewLayer, item: unknown): Color | null {
+        const board = this.net_colored;
+        if (!board || item instanceof board_items.Footprint) return null;
+        const emphasised = BoardItemPainter.is_interactive_layer(layer.name);
+        if (!emphasised && !is_net_layer(layer.name)) return null;
+
+        const is_pad = item instanceof board_items.Pad;
+        let net: number;
+        if (is_pad) {
+            net = item.net?.number ?? 0;
+        } else if (
+            item instanceof board_items.LineSegment ||
+            item instanceof board_items.ArcSegment ||
+            item instanceof board_items.Via ||
+            item instanceof board_items.Zone
+        ) {
+            net = item.net;
+        } else if (is_copper(layer.name)) {
+            // Text and drawings.
+            net = 0;
+        } else {
+            // Part of a pad, whose colour is already in place.
+            return null;
+        }
+        let color = this.#net_colors.get(net);
+        if (!color) {
+            color = net_color(net ? board.getNetName(net) : undefined);
+            this.#net_colors.set(net, color);
+        }
+        return is_pad ? pad_color(color) : color;
+    }
+
+    override paint_item(layer: ViewLayer, item: unknown, ...rest: any[]) {
+        const color = this.#net_color_for(layer, item);
+        if (!color) {
+            super.paint_item(layer, item, ...rest);
+            return;
+        }
+        const previous_transform = this.gfx.color_transform;
+        this.gfx.color_transform = (own) => color.with_alpha(own.a);
+        try {
+            super.paint_item(layer, item, ...rest);
+        } finally {
+            this.gfx.color_transform = previous_transform;
+        }
+    }
+
+    /** Paint the copper again, and nothing else, after its colours changed. */
+    repaint_copper() {
+        for (const layer of this.layers.in_order()) {
+            if (!is_net_layer(layer.name)) continue;
+            layer.graphics?.dispose();
+            this.paint_layer(layer);
         }
     }
 

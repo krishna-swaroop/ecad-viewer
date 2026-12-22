@@ -4,6 +4,8 @@ precision highp float;
 
 uniform float u_depth;
 uniform float u_alpha;
+// A colour to draw towards, and how far.
+uniform vec4 u_tint;
 // 1 for a pass that only finds each pixel's coverage, 0 for one that draws.
 uniform float u_measure;
 // Depth between two steps of coverage, and the number of steps.
@@ -48,5 +50,6 @@ void main() {
     gl_FragDepth = u_depth + (level + 0.5 * (1.0 - u_measure)) * u_depth_step;
 
     float alpha = min(1.0, v_color.a * u_alpha);
-    o_color = vec4(v_color.rgb, mix(alpha, 1.0, u_opaque) * covered);
+    vec3 color = mix(v_color.rgb, u_tint.rgb, u_tint.a);
+    o_color = vec4(color, mix(alpha, 1.0, u_opaque) * covered);
 }

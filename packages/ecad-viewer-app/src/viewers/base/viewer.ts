@@ -817,6 +817,7 @@ export abstract class Viewer extends EventTarget {
         const depth_step = 0.98 / Math.max(1, drawable_layer_count);
         let depth = depth_step;
         const should_dim = this.layers.is_any_layer_highlighted();
+        const tints = this.layers.tints();
 
         // Skip blending for fully-opaque layers (same visual, less GPU work).
         const renderer = this.renderer as Renderer & { blend?: boolean };
@@ -847,6 +848,7 @@ export abstract class Viewer extends EventTarget {
 
                 renderer.blend = !(alpha >= 0.999);
 
+                layer.graphics.tint = tints?.get(layer) ?? null;
                 layer.graphics.render(camera, depth, alpha);
                 depth += depth_step;
             }
