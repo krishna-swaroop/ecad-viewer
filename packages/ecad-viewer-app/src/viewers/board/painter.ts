@@ -868,6 +868,7 @@ export class BoardPainter extends DocumentPainter {
         for (const layer of [
             this.layers.selection_bg,
             this.layers.selection_fg,
+            this.layers.selection_under,
             this.layers.selection_mask,
         ]) {
             layer.clear();
@@ -963,9 +964,10 @@ export class BoardPainter extends DocumentPainter {
             layer.graphics.composite_operation = "source-over";
         }
 
-        // Emphasis pass, split over two layers so a highlighted pour sits
+        // Emphasis pass, split over three layers so a highlighted pour sits
         // under the tracks and at its own translucency: zone fills on the
-        // foreground layer, tracks / vias / pads on the mask layer above it.
+        // foreground layer, teardrops above it, and tracks / vias / pads,
+        // which teardrops must not cover, on the mask layer on top.
         // Vertex alpha is not blended by the renderer; layer opacity is.
         let bbox: BBox | null = null;
         let zone_bbox: BBox | null = null;
@@ -992,6 +994,18 @@ export class BoardPainter extends DocumentPainter {
             layer.graphics.composite_operation = "source-over";
         }
         {
+            const layer = this.layers.selection_under;
+            this.gfx.start_layer(layer.name);
+            for (const zone of board.zones) {
+                if (!zone.is_teardrop || !nets.has(zone.net)) continue;
+                if (!zone.layer_names.some((name) => layer_visible(name)))
+                    continue;
+                this.paint_item(layer, zone);
+            }
+            layer.graphics = this.gfx.end_layer();
+            layer.graphics.composite_operation = "source-over";
+        }
+        {
             const layer = this.layers.selection_mask;
             layer.opacity = 1;
             this.gfx.start_layer(layer.name);
@@ -1000,12 +1014,6 @@ export class BoardPainter extends DocumentPainter {
                     continue;
                 this.paint_item(layer, track);
                 grow(track.bbox.grow(track.width / 2));
-            }
-            for (const zone of board.zones) {
-                if (!zone.is_teardrop || !nets.has(zone.net)) continue;
-                if (!zone.layer_names.some((name) => layer_visible(name)))
-                    continue;
-                this.paint_item(layer, zone);
             }
             for (const via of board.vias) {
                 if (!nets.has(via.net)) continue;

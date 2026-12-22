@@ -40,6 +40,13 @@ const BOARD = `
     (polygon (pts (xy 34 2) (xy 39 2) (xy 39 8) (xy 34 8)))
     (filled_polygon (layer "F.Cu") (pts (xy 34 2) (xy 39 2) (xy 39 8) (xy 34 8)))
   )
+  (zone (net 1) (net_name "VBUS") (layer "F.Cu") (uuid "tear-2") (name "$teardrop_padvia$")
+    (hatch full 0.1) (attr (teardrop (type padvia))) (connect_pads yes (clearance 0))
+    (min_thickness 0.0254) (filled_areas_thickness no)
+    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+    (polygon (pts (xy 29 16.2) (xy 31 16.2) (xy 30 22)))
+    (filled_polygon (layer "F.Cu") (pts (xy 29 16.2) (xy 31 16.2) (xy 30 22)))
+  )
 )
 `;
 
@@ -146,6 +153,13 @@ suite("board look", function () {
         viewer.clear_highlighted_nets();
         viewer.set_color_mode("net");
         close(pixel(36, 5), bytes("VBUS"));
+    });
+
+    test("a highlighted teardrop stays under its via", () => {
+        viewer.set_highlighted_nets([1]);
+        // The ring, where the teardrop reaches it and where it does not.
+        close(pixel(30, 16.5), pixel(30, 13.5));
+        close(pixel(30, 19), pixel(20.7, 7.3));
     });
 
     test("a frame that failed does not keep the next from the canvas", () => {
