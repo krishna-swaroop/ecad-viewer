@@ -22,6 +22,7 @@ const BOARD = `
     (0 "F.Cu" signal)
     (31 "B.Cu" signal)
     (44 "Edge.Cuts" user)
+    (49 "F.Fab" user)
   )
   (net 0 "")
   (net 1 "VBUS")
@@ -195,6 +196,17 @@ suite("board look", function () {
 
         viewer.set_host_layer_visibility(LayerNames.f_cu, false);
         close(pixel(13, 24.5), bytes("GND"));
+    });
+
+    test("component values start switched off and can be switched on", () => {
+        const values = () => {
+            const { objectVisibility: v } = viewer.get_host_view_state();
+            return [v.references, v.values];
+        };
+        expect(values()).to.deep.equal([true, false]);
+        viewer.set_host_object_visibility("values", true);
+        expect(values()).to.deep.equal([true, true]);
+        viewer.set_host_object_visibility("values", false);
     });
 
     test("changing colours keeps the view as the user set it", () => {

@@ -1132,6 +1132,11 @@ export class BoardViewer extends DocumentViewer<
             it.opacity = 0;
         }
 
+        // Component values crowd a small board, so they start switched off.
+        for (const it of layers.fp_value_txt_layers()) {
+            it.opacity = 0;
+        }
+
         return layers;
     }
 

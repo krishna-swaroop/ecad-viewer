@@ -142,7 +142,10 @@ export class ObjVisibilityCtrlList extends KCUIElement {
             ObjVisibilities.Track_Net_Names,
         ]) {
             let visible: "" | undefined =
-                obj !== ObjVisibilities.Hidden_Txt ? "" : undefined;
+                obj !== ObjVisibilities.Hidden_Txt &&
+                obj !== ObjVisibilities.FP_Values
+                    ? ""
+                    : undefined;
             if (obj in NetLabelKinds) {
                 visible = label_options[
                     NetLabelKinds[obj as keyof typeof NetLabelKinds]
