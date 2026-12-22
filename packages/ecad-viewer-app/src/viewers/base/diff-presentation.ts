@@ -616,11 +616,15 @@ const CONTEXT_ON_DARK = { strength: 0.8, opacity: 0.7 };
  *
  * Note on `Color.mix(other, amount)`: `amount` weights the *receiver*, not the
  * argument. `color.mix(status, 0.18)` is therefore 18% original and 82% status.
+ *
+ * `translucent` is for a layer that is drawn see-through anyway, such as a
+ * board's zones: its context is only greyed, not faded a second time.
  */
 export function apply_diff_color(
     color: Color,
     status: EcadDiffPaintStatus,
     background = Color.black,
+    translucent = false,
 ): Color {
     if (status === "unchanged") {
         // Context existed to be recognisable, but at 72%/0.76 it still competed
@@ -632,7 +636,7 @@ export function apply_diff_color(
         const { strength, opacity } =
             page.r < 0.5 ? CONTEXT_ON_DARK : CONTEXT_ON_LIGHT;
         const muted = color.grayscale.mix(page, strength);
-        return muted.with_alpha(color.a * opacity);
+        return muted.with_alpha(translucent ? color.a : color.a * opacity);
     }
     const status_color = diff_status_color(status);
     // Bias hard toward status (~82%) while retaining some layer identity, so a

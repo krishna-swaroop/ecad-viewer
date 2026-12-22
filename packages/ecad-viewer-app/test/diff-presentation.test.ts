@@ -525,6 +525,20 @@ suite("native diff presentation", () => {
         ).to.deep.equal([newInstance]);
     });
 
+    test("context on a see-through layer is greyed but not faded again", () => {
+        const page = Color.from_css("#131218");
+        const source = Color.from_css("#C83434");
+        const solid = apply_diff_color(source, "unchanged", page);
+        const zone = apply_diff_color(source, "unchanged", page, true);
+        expect(zone.a).to.equal(source.a);
+        expect(solid.a).to.be.below(zone.a);
+        expect([zone.r, zone.g, zone.b]).to.deep.equal([
+            solid.r,
+            solid.g,
+            solid.b,
+        ]);
+    });
+
     test("renders unchanged context as subdued monochrome", () => {
         const copper = Color.from_css("rgba(200, 50, 40, 1)");
         const darkContext = apply_diff_color(

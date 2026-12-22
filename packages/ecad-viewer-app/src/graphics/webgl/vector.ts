@@ -456,7 +456,7 @@ export const OUTLINE_WIDTH = 1.2;
  * An outline is drawn at this many times its layer's opacity, up to opaque:
  * a fill faint enough to see through still has a clear edge.
  */
-export const OUTLINE_GAIN = 3.4;
+export const OUTLINE_GAIN = 2.7;
 
 /** An outline may be off by this many device pixels. */
 const OUTLINE_ERROR = 0.75;

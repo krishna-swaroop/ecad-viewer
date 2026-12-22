@@ -49,7 +49,7 @@ import {
 const log = new Logger("pcb:viewer");
 
 /** Of the fills; their outlines are drawn at a multiple of it. */
-export const ZONE_DEFAULT_OPACITY = 0.22;
+export const ZONE_DEFAULT_OPACITY = 0.28;
 
 function same_set(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
     if (a.size !== b.size) return false;
