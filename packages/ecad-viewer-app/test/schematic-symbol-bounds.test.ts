@@ -96,6 +96,15 @@ suite("framing a symbol", () => {
         });
     }
 
+    test("a pin is centred with its surroundings", () => {
+        expect(viewer.zoom_fit_pin(SHOWN, "2")).to.equal(true);
+        const { center, bbox } = viewer.viewport.camera;
+        expect(center.x).to.be.closeTo(100, 1);
+        expect(center.y).to.be.closeTo(103.2, 1);
+        expect(Math.min(bbox.w, bbox.h)).to.be.within(45, 60);
+        expect(viewer.zoom_fit_pin(SHOWN, "9")).to.equal(false);
+    });
+
     test("an unknown symbol has no bounds", () => {
         expect(viewer.symbol_bounds("nope")).to.equal(null);
     });

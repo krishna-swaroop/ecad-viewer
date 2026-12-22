@@ -91,6 +91,9 @@ export function get_sch_bbox(
     return BBox.combine(bboxes);
 }
 
+/** Millimetres shown on each side of a pin that was looked up. */
+const PIN_SURROUND = 25;
+
 export class SchematicViewer extends DocumentViewer<
     KicadSch,
     SchematicPainter,
@@ -740,12 +743,30 @@ export class SchematicViewer extends DocumentViewer<
     public zoom_fit_item(uuid: string) {
         const sheet = this.document?.sheets?.find((s) => s.uuid === uuid);
         const recorded = this.schematic_renderer.get_item_bbox(uuid);
-        const bbox = sheet ? sheet_body_bbox(sheet) : recorded;
+        const bbox = sheet
+            ? sheet_body_bbox(sheet)
+            : (this.symbol_bounds(uuid) ?? recorded);
         if (bbox) {
             this.viewport.camera.bbox = bbox.grow(20);
             this.draw();
             this.paint_selected(bbox);
         }
+    }
+
+    /** Centre one pin of a symbol, with its neighbours readable around it. */
+    public zoom_fit_pin(symbol_uuid: string, number: string): boolean {
+        const symbol = this.document?.symbols.get(symbol_uuid);
+        if (!symbol) return false;
+        const pins =
+            this.#instance_context?.unit_pins(symbol) ?? symbol.unit_pins;
+        const pin = pins.find((p) => p.number === number);
+        if (!pin) return false;
+        const [painted] = this.layers.query_item_bboxes(pin);
+        const bbox = painted ?? pin.bbox;
+        this.viewport.camera.bbox = bbox.grow(PIN_SURROUND);
+        this.draw();
+        this.paint_selected(bbox);
+        return true;
     }
 
     public override set_active(active: boolean) {

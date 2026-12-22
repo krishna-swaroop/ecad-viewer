@@ -3219,6 +3219,28 @@ export class ECadViewer extends KCUIElement implements InputContainer {
         return null;
     }
 
+    /** The placed unit that carries a pin of a part, and its page. */
+    #find_schematic_pin(
+        designator: string,
+        number: string,
+    ): { page: ProjectPage; uuid: string } | null {
+        for (const page of this.#project.pages) {
+            const document = page.document;
+            if (!(document instanceof KicadSch)) continue;
+            const context = page.schematic_context;
+            for (const symbol of document.symbols.values()) {
+                const reference =
+                    context?.reference(symbol) ?? symbol.reference;
+                if (reference !== designator) continue;
+                const pins = context?.unit_pins(symbol) ?? symbol.unit_pins;
+                if (pins.some((pin) => pin.number === number)) {
+                    return { page, uuid: symbol.uuid };
+                }
+            }
+        }
+        return null;
+    }
+
     /**
      * Switch the schematic view to a specific page and resolve once applied.
      * Awaits project readiness first. Uses the instance-tree page model.
@@ -4940,8 +4962,20 @@ export class ECadViewer extends KCUIElement implements InputContainer {
         if (!uuid && !request.designator && !value) {
             return false;
         }
+        // A multi-unit part opens on the unit, and the page, that has the pin.
+        const at_pin =
+            request.pin && request.designator
+                ? this.#find_schematic_pin(request.designator, request.pin)
+                : null;
+        if (at_pin) {
+            sheet = at_pin.page.project_path;
+            uuid = at_pin.uuid;
+        }
 
         const focus = (target_uuid: string): boolean => {
+            if (at_pin && viewer.zoom_fit_pin(at_pin.uuid, request.pin!)) {
+                return true;
+            }
             const candidates = [
                 target_uuid,
                 ...(request.uuids ?? []).filter(
