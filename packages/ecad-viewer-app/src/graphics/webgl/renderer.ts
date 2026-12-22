@@ -212,6 +212,8 @@ export class WebGL2Renderer extends Renderer {
      */
     begin_frame(width: number, height: number) {
         const gl = this.gl!;
+        // A frame that threw may have left the smooth target bound.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.#smooth_frame =
             !this.moving && this.#smooth_target?.bind(width, height)
                 ? [width, height]

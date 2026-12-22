@@ -33,6 +33,13 @@ const BOARD = `
   (segment (start 20 5) (end 20 25) (width 2) (layer "F.Cu") (net 1) (uuid "seg-f"))
   (segment (start 4 25) (end 14 25) (width 2) (layer "B.Cu") (net 2) (uuid "seg-b"))
   (via (at 30 15) (size 4) (drill 2) (layers "F.Cu" "B.Cu") (net 1) (uuid "via-1"))
+  (zone (net 1) (net_name "VBUS") (layer "F.Cu") (uuid "tear-1") (name "$teardrop_padvia$")
+    (hatch full 0.1) (attr (teardrop (type padvia))) (connect_pads yes (clearance 0))
+    (min_thickness 0.0254) (filled_areas_thickness no)
+    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+    (polygon (pts (xy 34 2) (xy 39 2) (xy 39 8) (xy 34 8)))
+    (filled_polygon (layer "F.Cu") (pts (xy 34 2) (xy 39 2) (xy 39 8) (xy 34 8)))
+  )
 )
 `;
 
@@ -131,6 +138,28 @@ suite("board look", function () {
         const { r, g, b } = net_color(name);
         return [r, g, b].map((v) => v * 255);
     };
+
+    test("a teardrop is as solid as the track it belongs to", () => {
+        close(pixel(36, 5), pixel(20.7, 7.3));
+        viewer.set_highlighted_nets([1]);
+        close(pixel(36, 5), pixel(20.7, 7.3));
+        viewer.clear_highlighted_nets();
+        viewer.set_color_mode("net");
+        close(pixel(36, 5), bytes("VBUS"));
+    });
+
+    test("a frame that failed does not keep the next from the canvas", () => {
+        const { renderer } = viewer;
+        const gl = (renderer as WebGL2Renderer).gl!;
+        const on_canvas = () => !gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        renderer.moving = false;
+        renderer.clear_canvas();
+        expect(on_canvas()).to.equal(false);
+        // Nothing finished it, and the next one is of a moving camera.
+        renderer.moving = true;
+        renderer.clear_canvas();
+        expect(on_canvas()).to.equal(true);
+    });
 
     test("copper takes its net's colour, and its layer's again", () => {
         const layered = pixel(20.7, 7.3);

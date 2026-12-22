@@ -775,7 +775,7 @@ export abstract class Viewer extends EventTarget {
         const now = performance.now();
         const camera = this.viewport.camera.matrix.elements;
         const last = this.#drawn_camera;
-        const changed = !last || camera.some((v, i) => v !== last[i]);
+        const changed = !last || camera.some((v, i) => !Object.is(v, last[i]));
         // A jump to a new view is one change on its own, and is not motion.
         const since = now - this.#camera_changed_at;
         const moving = changed

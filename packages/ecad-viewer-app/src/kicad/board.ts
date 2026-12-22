@@ -540,6 +540,14 @@ export class Zone implements BoardNode {
         return this.layer ? [this.layer] : [];
     }
 
+    /**
+     * Whether this is the flare where a track meets a pad, a via or a thinner
+     * track. KiCad stores those as zones, under a name of its own.
+     */
+    get is_teardrop(): boolean {
+        return this.name?.startsWith("$teardrop_") ?? false;
+    }
+
     get bbox() {
         try {
             let bbox: BBox | undefined = undefined;

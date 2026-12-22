@@ -20,6 +20,9 @@ export class ZonePainter extends BoardItemPainter {
             layers.push("F.Cu", "B.Cu");
         }
 
+        // Part of its track, and drawn like one, as KiCad does.
+        if (z.is_teardrop) return layers;
+
         return layers.map((l) => {
             if (CopperLayerNames.includes(l as LayerNames)) {
                 return virtual_layer_for(l, CopperVirtualLayerNames.zones);
@@ -45,7 +48,9 @@ export class ZonePainter extends BoardItemPainter {
             // the emphasis layer's own opacity keeps it translucent.
             const color = emphasised ? this.color_for(p.layer) : layer.color;
 
-            this.gfx.outline(new Outline(p.outline, p.bbox, color));
+            if (!z.is_teardrop) {
+                this.gfx.outline(new Outline(p.outline, p.bbox, color));
+            }
 
             // Triangulated in a worker at load: hand over the triangles
             // alone, without rebuilding the (large) point list.

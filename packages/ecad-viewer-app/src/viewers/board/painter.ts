@@ -978,6 +978,7 @@ export class BoardPainter extends DocumentPainter {
             this.gfx.start_layer(layer.name);
             for (const zone of board.zones) {
                 if (!nets.has(zone.net) || !zone.filled_polygons) continue;
+                if (zone.is_teardrop) continue;
                 const zone_layers = zone.layers ?? [zone.layer];
                 if (!zone_layers.some((name) => layer_visible(name))) continue;
                 this.paint_item(layer, zone);
@@ -999,6 +1000,12 @@ export class BoardPainter extends DocumentPainter {
                     continue;
                 this.paint_item(layer, track);
                 grow(track.bbox.grow(track.width / 2));
+            }
+            for (const zone of board.zones) {
+                if (!zone.is_teardrop || !nets.has(zone.net)) continue;
+                if (!zone.layer_names.some((name) => layer_visible(name)))
+                    continue;
+                this.paint_item(layer, zone);
             }
             for (const via of board.vias) {
                 if (!nets.has(via.net)) continue;
