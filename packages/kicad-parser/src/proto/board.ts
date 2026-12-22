@@ -320,7 +320,7 @@ export interface I_Property_Kicad_8 {
     name: string;
     value: string;
     at: I_At;
-    layer: { name: string; knockout: boolean };
+    layer?: { name: string; knockout: boolean };
     unlocked: boolean;
     hide: boolean;
     effects: I_Effects;

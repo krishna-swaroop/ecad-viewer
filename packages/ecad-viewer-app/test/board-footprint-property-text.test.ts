@@ -32,6 +32,7 @@ const BOARD = `
     (layer "F.Cu")
     (uuid "00000000-0000-0000-0000-000000000001")
     (at 10 10 90)
+    (property ki_fp_filters "R_*")
     (property "Reference" "R78"
       (at 2.4 0 0)
       (unlocked yes)
@@ -76,9 +77,10 @@ suite("footprint property text", () => {
             new BoardParser().parse(BOARD) as never,
         );
         const names = b.footprints[0]!.properties_kicad_8.map(
-            (p) => p.layer.name,
+            (p) => p.layer?.name,
         );
         expect(names).to.deep.equal([
+            undefined,
             LayerNames.f_silks,
             LayerNames.f_fab,
             LayerNames.f_fab,

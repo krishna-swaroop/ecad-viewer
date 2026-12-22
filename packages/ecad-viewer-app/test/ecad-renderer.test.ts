@@ -662,7 +662,8 @@ suite("the footprint controller", () => {
         // the parser gives their layer as { name, knockout }.
         const with_properties = FOOTPRINT.replace(
             '(fp_text reference "REF**" (at 0 -1.43) (layer "F.SilkS")',
-            '(property "Value" "R_0603" (at 0 1.43 0) (layer "F.Fab")\n' +
+            '(property ki_fp_filters "R_*")\n' +
+                '  (property "Value" "R_0603" (at 0 1.43 0) (layer "F.Fab")\n' +
                 "    (effects (font (size 0.8 0.8) (thickness 0.12))))\n" +
                 '  (property "Reference" "REF**" (at 0 -1.43 0) (layer "F.SilkS")',
         );

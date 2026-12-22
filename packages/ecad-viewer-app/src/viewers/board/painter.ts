@@ -308,6 +308,8 @@ class FpTextPainter extends BoardItemPainter {
     classes = [board_items.FpText, board_items.Property_Kicad_8];
 
     layers_for(t: board_items.FpText | board_items.Property_Kicad_8) {
+        // A property that is not drawn, such as ki_fp_filters, has no layer.
+        if (!t.layer) return [];
         const layer_name = t.layer.name;
 
         switch (t.type) {

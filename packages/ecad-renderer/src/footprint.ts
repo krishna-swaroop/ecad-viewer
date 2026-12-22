@@ -37,7 +37,7 @@ function footprint_layer_names(footprint: Footprint): Set<string> {
     }
     for (const text of footprint.fp_texts) if (!text.hide) add(text.layer.name);
     for (const property of footprint.properties_kicad_8)
-        if (!property.hide) add(property.layer.name);
+        if (!property.hide) add(property.layer?.name);
     return names;
 }
 

@@ -1880,7 +1880,8 @@ export class Property_Kicad_8 {
     name: string;
     value: string;
     at: At;
-    layer: { name: string; knockout: boolean };
+    /** Unset for a property that is not drawn, such as ki_fp_filters. */
+    layer?: { name: string; knockout: boolean };
     unlocked = false;
     hide = false;
     effects = new Effects();
