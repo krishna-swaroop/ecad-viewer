@@ -67,6 +67,11 @@ const disabled_navigation: ViewerNavigationOptions = {
     drag: false,
 };
 
+/** A camera that has not changed for this long is at rest. */
+const CAMERA_SETTLE_MS = 50;
+/** Changes closer together than this are one motion, even at a low frame rate. */
+const CAMERA_MOTION_MS = 150;
+
 export function resolve_viewer_interaction(interaction: ViewerInteraction): {
     selectable: boolean;
     navigation: ViewerNavigationOptions;
@@ -177,6 +182,11 @@ export abstract class Viewer extends EventTarget {
         this.interaction = resolve_viewer_interaction(interaction);
     }
 
+    /** How this viewer pans and zooms, for views that should match it. */
+    get navigation_options(): ViewerNavigationOptions {
+        return this.interaction.navigation;
+    }
+
     protected readonly interaction: {
         selectable: boolean;
         navigation: ViewerNavigationOptions;
@@ -188,6 +198,7 @@ export abstract class Viewer extends EventTarget {
         if (this.#hover_frame !== null) cancelAnimationFrame(this.#hover_frame);
         this.#draw_frame = null;
         this.#hover_frame = null;
+        window.clearTimeout(this.#settle_timer);
         this.disposables.dispose();
     }
 
@@ -267,6 +278,14 @@ export abstract class Viewer extends EventTarget {
                 }),
             );
 
+            // The canvas can move without resizing (a layout shift): read its
+            // position afresh whenever the pointer comes in.
+            this.disposables.add(
+                listen(this.canvas, "mouseenter", () => {
+                    this.#cached_rect = null;
+                }),
+            );
+
             this.disposables.add(
                 listen(this.canvas, "mouseleave", () => {
                     if (this.#hover_frame !== null) {
@@ -292,6 +311,7 @@ export abstract class Viewer extends EventTarget {
                     for (const intercept of this.#mode_click_interceptors)
                         if (intercept(e)) return;
                     if (this.click_interceptor?.(e)) return;
+                    this.#refresh_pointer(e);
                     const overlay = this.#overlay_scenes?.hit_test(
                         this.#mouse_position,
                     );
@@ -309,6 +329,7 @@ export abstract class Viewer extends EventTarget {
                     if (this.#comment_mode) return;
                     // Two quick clicks in a tool mode are two points.
                     if (this.#mode_click_interceptors.length) return;
+                    this.#refresh_pointer(e);
                     this.on_dblclick(this.#mouse_position);
                 }),
             );
@@ -422,11 +443,14 @@ export abstract class Viewer extends EventTarget {
 
     /**
      * Reserve screen-space edges for host-owned overlay rails without
-     * changing the canvas layout box. The current visible focal point is kept
-     * centered in the remaining safe area and the retained scene is redrawn.
+     * changing the canvas layout box. Fits and zooms use the remaining safe
+     * area from then on, but the camera stays where it is: a rail sliding in
+     * does not move the drawing. Only `reveal`, when given and covered by the
+     * new insets, is nudged back into the safe area by the smallest pan.
      */
     public set_viewport_insets(
         insets: Partial<CameraViewportInsets> | null,
+        reveal?: BBox | null,
     ): void {
         const camera = this.viewport?.camera;
         if (!camera) return;
@@ -445,30 +469,73 @@ export abstract class Viewer extends EventTarget {
         ) {
             return;
         }
-        const viewport = camera.viewport_size;
-        const can_preserve =
-            viewport.x > 0 &&
-            viewport.y > 0 &&
-            Number.isFinite(camera.zoom) &&
-            camera.zoom > 0;
-        const focal = can_preserve
-            ? camera.screen_to_world(camera.fit_viewport_center)
-            : null;
-
         camera.fit_insets = normalized;
-        if (focal) {
-            const safe_center = camera.fit_viewport_center;
-            camera.center.set(
-                focal.x + (viewport.x / 2 - safe_center.x) / camera.zoom,
-                focal.y + (viewport.y / 2 - safe_center.y) / camera.zoom,
-            );
+        if (reveal && this.#reveal_in_safe_area(reveal)) this.draw();
+    }
+
+    /**
+     * Pan the least needed to bring `box` (world) inside the safe area; a box
+     * larger than the area on an axis is centred on that axis instead. True
+     * when the camera moved.
+     */
+    #reveal_in_safe_area(box: BBox): boolean {
+        const camera = this.viewport?.camera;
+        const viewport = camera?.viewport_size;
+        if (!camera || !viewport || viewport.x <= 0 || viewport.y <= 0) {
+            return false;
         }
-        this.#cached_rect = null;
-        this.draw();
+        const corners = [
+            new Vec2(box.x, box.y),
+            new Vec2(box.x2, box.y),
+            new Vec2(box.x, box.y2),
+            new Vec2(box.x2, box.y2),
+        ].map((corner) => camera.world_to_screen(corner));
+        const xs = corners.map((corner) => corner.x);
+        const ys = corners.map((corner) => corner.y);
+        const insets = camera.fit_insets;
+        const shift = (lo: number, hi: number, min: number, max: number) => {
+            if (hi - lo > max - min) return (min + max) / 2 - (lo + hi) / 2;
+            if (lo < min) return min - lo;
+            if (hi > max) return max - hi;
+            return 0;
+        };
+        const dx = shift(
+            Math.min(...xs),
+            Math.max(...xs),
+            insets.left,
+            viewport.x - insets.right,
+        );
+        const dy = shift(
+            Math.min(...ys),
+            Math.max(...ys),
+            insets.top,
+            viewport.y - insets.bottom,
+        );
+        if (!dx && !dy) return false;
+        // Screen deltas to world through the camera, so rotation and a
+        // flipped board view pan the right way.
+        const origin = camera.screen_to_world(new Vec2(0, 0));
+        const moved = camera.screen_to_world(new Vec2(dx, dy));
+        camera.center.set(
+            camera.center.x - (moved.x - origin.x),
+            camera.center.y - (moved.y - origin.y),
+        );
+        return true;
     }
 
     #cached_rect: DOMRect | null = null;
     #rect_invalidator_installed = false;
+
+    /**
+     * Map a click to the world from the event itself. The position the last
+     * mousemove left is stale once the camera has moved under a still
+     * pointer (a fit on load, a page switch, a pan), and the canvas may have
+     * moved too.
+     */
+    #refresh_pointer(e: MouseEvent) {
+        this.#cached_rect = null;
+        this.on_mouse_change(e);
+    }
 
     #get_canvas_rect(): DOMRect {
         if (!this.#rect_invalidator_installed) {
@@ -559,6 +626,13 @@ export abstract class Viewer extends EventTarget {
     public get fit_zoom(): number {
         return this.viewport?.camera.zoom ?? 1;
     }
+
+    /**
+     * Opacity for every document layer while something is drawn over them
+     * (a schematic net highlight), or null to draw them as they are. Overlay,
+     * selection and extension layers are never dimmed.
+     */
+    public content_dim: number | null = null;
 
     public set_overlay_scene(
         scene: EcadOverlayScene,
@@ -683,12 +757,43 @@ export abstract class Viewer extends EventTarget {
     protected on_document_clicked(): void {}
 
     protected on_draw() {
+        this.renderer.moving = this.#track_motion();
         this.renderer.clear_canvas();
+        if (this.layers) this.render_layers(this.viewport.camera.matrix);
+        this.renderer.finish_frame();
+    }
 
-        if (!this.layers) {
-            return;
+    #drawn_camera?: Float32Array;
+    #camera_changed_at = -Infinity;
+    #settle_timer?: number;
+
+    /**
+     * Whether the frame about to be drawn is one of a moving camera's. When it
+     * is, one more is drawn as soon as the camera has come to rest.
+     */
+    #track_motion(): boolean {
+        const now = performance.now();
+        const camera = this.viewport.camera.matrix.elements;
+        const last = this.#drawn_camera;
+        const changed = !last || camera.some((v, i) => !Object.is(v, last[i]));
+        // A jump to a new view is one change on its own, and is not motion.
+        const since = now - this.#camera_changed_at;
+        const moving = changed
+            ? since < CAMERA_MOTION_MS
+            : this.renderer.moving && since < CAMERA_SETTLE_MS;
+        if (changed) {
+            this.#drawn_camera = camera.slice();
+            this.#camera_changed_at = now;
         }
-        this.render_layers(this.viewport.camera.matrix);
+        window.clearTimeout(this.#settle_timer);
+        if (moving) {
+            this.#settle_timer = window.setTimeout(
+                () => this.draw(),
+                // Just past it, so that the frame drawn then is a still one.
+                this.#camera_changed_at + CAMERA_SETTLE_MS - now + 1,
+            );
+        }
+        return moving;
     }
 
     /**
@@ -712,38 +817,43 @@ export abstract class Viewer extends EventTarget {
         const depth_step = 0.98 / Math.max(1, drawable_layer_count);
         let depth = depth_step;
         const should_dim = this.layers.is_any_layer_highlighted();
+        const tints = this.layers.tints();
 
         // Skip blending for fully-opaque layers (same visual, less GPU work).
-        const gl = (this.renderer as unknown as { gl?: WebGL2RenderingContext })
-            .gl;
-        let blend_off = false;
+        const renderer = this.renderer as Renderer & { blend?: boolean };
 
         for (const layer of display_layers) {
             if (layer.visible && layer.graphics) {
                 let alpha = layer.opacity;
 
-                if (should_dim && !layer.highlighted) {
-                    alpha = 0.25;
+                // Isolation fades the other board layers, not the selection
+                // and net-highlight passes drawn over them: faded to 0.25,
+                // a highlighted net's dim and emphasis all but vanish.
+                if (
+                    should_dim &&
+                    !layer.highlighted &&
+                    !this.layers.is_selection_layer(layer)
+                ) {
+                    // Scaled, so that a layer the user made fainter than
+                    // the others stays so.
+                    alpha = (alpha ?? 1) * 0.25;
+                }
+                if (
+                    this.content_dim !== null &&
+                    this.layers.is_content_layer(layer)
+                ) {
+                    // Schematic layers leave opacity unset.
+                    alpha = Math.min(alpha ?? 1, this.content_dim);
                 }
 
-                if (gl) {
-                    const is_opaque = alpha >= 0.999;
-                    if (is_opaque && !blend_off) {
-                        gl.disable(gl.BLEND);
-                        blend_off = true;
-                    } else if (!is_opaque && blend_off) {
-                        gl.enable(gl.BLEND);
-                        blend_off = false;
-                    }
-                }
+                renderer.blend = !(alpha >= 0.999);
 
+                layer.graphics.tint = tints?.get(layer) ?? null;
                 layer.graphics.render(camera, depth, alpha);
                 depth += depth_step;
             }
         }
-        if (blend_off && gl) {
-            gl.enable(gl.BLEND);
-        }
+        renderer.blend = true;
     }
 
     /**

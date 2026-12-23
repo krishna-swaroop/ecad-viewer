@@ -40,11 +40,13 @@ export class Circle {
      * @param center - center of circle
      * @param radius - circle radius
      * @param color - fill color
+     * @param inner_radius - radius of a round hole in it; 0 for a full disc
      */
     constructor(
         public center: Vec2,
         public radius: number,
         public color: OptionalDefaultColor,
+        public inner_radius = 0,
     ) {}
 }
 
@@ -152,4 +154,22 @@ export class Polygon {
     }
 }
 
-export type Shape = Circle | Arc | Polygon | Polyline | Image;
+/**
+ * Thin edges of an area, as wide on screen at any zoom. Drawn above the rest
+ * of its layer, so that an area and its edge can each have an opacity.
+ */
+export class Outline {
+    /**
+     * @param levels - the same edges at rising tolerances, finest first; see
+     *     kicad/zone-outline.ts
+     * @param bbox - bounds of the edges
+     * @param color - stroke color
+     */
+    constructor(
+        public levels: { tolerance: number; segments: Float32Array }[],
+        public bbox: BBox,
+        public color: OptionalDefaultColor,
+    ) {}
+}
+
+export type Shape = Circle | Arc | Polygon | Polyline | Image | Outline;

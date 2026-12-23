@@ -11,11 +11,13 @@ import {
     BoardViewer,
     ZONE_DEFAULT_OPACITY,
 } from "../../../viewers/board/viewer";
+import type { CopperColorMode } from "../../../viewers/board/net-colors";
 import "./objects-visibility-ctrl";
 
 export class KCBoardObjectsPanelElement extends KCUIElement {
     viewer: BoardViewer;
     #check_highlight_track: HTMLInputElement;
+    #color_mode: HTMLSelectElement;
     static override styles = [
         ...KCUIElement.styles,
         css`
@@ -40,6 +42,19 @@ export class KCBoardObjectsPanelElement extends KCUIElement {
                 margin-right: -0.25em;
                 display: flex;
                 align-items: center;
+            }
+
+            select {
+                box-sizing: border-box;
+                display: block;
+                width: 100%;
+                margin-top: 0.25em;
+                padding: 0.25em;
+                font: inherit;
+                border: var(--input-border);
+                border-radius: 0.25em;
+                background: var(--input-bg);
+                color: var(--input-fg);
             }
         `,
     ];
@@ -92,10 +107,25 @@ export class KCBoardObjectsPanelElement extends KCUIElement {
             );
         });
 
+        this.#color_mode = html`<select name="color-mode">
+            <option value="layer">Layer</option>
+            <option value="net">Net</option>
+        </select>` as HTMLSelectElement;
+        this.#color_mode.value = this.viewer.color_mode;
+        this.#color_mode.addEventListener("change", () => {
+            this.viewer.set_color_mode(
+                this.#color_mode.value as CopperColorMode,
+            );
+        });
+
         return html`
             <kc-ui-panel>
                 <kc-ui-panel-body padded>
                     <kc-ui-control-list>
+                        <kc-ui-control>
+                            <label>Color by</label>
+                            ${this.#color_mode}
+                        </kc-ui-control>
                         <kc-ui-control>
                             <label>Tracks</label>
                             <kc-ui-range

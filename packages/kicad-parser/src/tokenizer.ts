@@ -367,15 +367,303 @@ function decode_string(
     return out;
 }
 
-export function listify(src: string): List {
+// Powers of 10 for exact IEEE-754 decimal float parsing (mantissa <= 15 digits,
+// frac <= 15 digits: both operands are exact float64 values so mantissa / POW10[frac]
+// is guaranteed to round to the bit-identical double as parseFloat).
+const POW10 = [
+    1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13,
+    1e14, 1e15,
+];
+
+// Parse a decimal numeric token directly from src[start, end) without allocating
+// a substring or scanning the characters multiple times. Returns:
+//   - a finite number when the token is a clean decimal/hex literal
+//   - undefined when the token degrades to an atom (e.g. "100nF", "12-34", "-")
+function parse_numeric_slice(
+    src: string,
+    start: number,
+    end: number,
+): number | undefined {
+    let k = start;
+    if (k >= end) return undefined;
+
+    let neg = false;
+    const c0 = src.charCodeAt(k);
+    if (c0 === CC_MINUS) {
+        neg = true;
+        k++;
+    } else if (c0 === CC_PLUS) {
+        k++;
+    }
+    if (k >= end) return undefined; // lone "+" or "-" is an atom
+
+    let mantissa = 0;
+    let totalDigits = 0;
+    let fracDigits = 0;
+    let seenDot = false;
+
+    for (; k < end; k++) {
+        const cc = src.charCodeAt(k);
+        if (cc >= CC_0 && cc <= CC_9) {
+            totalDigits++;
+            if (totalDigits <= 15) {
+                mantissa = mantissa * 10 + (cc - CC_0);
+            }
+            if (seenDot) fracDigits++;
+            continue;
+        }
+        if (cc === CC_DOT) {
+            if (seenDot) {
+                // Multiple dots: defer to legacy classify_numeric for exact parity.
+                return classify_numeric(src.substring(start, end));
+            }
+            seenDot = true;
+            continue;
+        }
+        if (cc === 120 || cc === 88) {
+            // 'x'/'X' → hex literal (rare): defer to classify_numeric.
+            return classify_numeric(src.substring(start, end));
+        }
+        // Any other character degrades the whole token to an atom.
+        return undefined;
+    }
+
+    if (totalDigits === 0) {
+        return classify_numeric(src.substring(start, end));
+    }
+    if (totalDigits > 15 || fracDigits > 15) {
+        const v = parseFloat(src.substring(start, end));
+        return Number.isNaN(v) ? undefined : v;
+    }
+    const v = fracDigits === 0 ? mantissa : mantissa / POW10[fracDigits]!;
+    return neg ? -v : v;
+}
+
+// Match an exact ASCII string against src[start, end) without allocating a slice.
+function match_ascii(src: string, start: number, literal: string): boolean {
+    for (let k = 0; k < literal.length; k++) {
+        if (src.charCodeAt(start + k) !== literal.charCodeAt(k)) return false;
+    }
+    return true;
+}
+
+// Zero-allocation interning for the highest-frequency static KiCad S-expr
+// keywords. Fixed ~50 constants (<2 KB static memory, never grows).
+function read_atom_slice(src: string, start: number, end: number): string {
+    const len = end - start;
+    const c0 = src.charCodeAt(start);
+    switch (len) {
+        case 2:
+            if (c0 === 120 && src.charCodeAt(start + 1) === 121) return "xy";
+            if (c0 === 97 && src.charCodeAt(start + 1) === 116) return "at";
+            if (c0 === 110 && src.charCodeAt(start + 1) === 111) return "no";
+            break;
+        case 3:
+            if (c0 === 110 && match_ascii(src, start, "net")) return "net";
+            if (c0 === 112) {
+                if (match_ascii(src, start, "pts")) return "pts";
+                if (match_ascii(src, start, "pad")) return "pad";
+                if (match_ascii(src, start, "pin")) return "pin";
+            }
+            if (c0 === 101 && match_ascii(src, start, "end")) return "end";
+            if (c0 === 118 && match_ascii(src, start, "via")) return "via";
+            if (c0 === 97 && match_ascii(src, start, "arc")) return "arc";
+            if (c0 === 109 && match_ascii(src, start, "mid")) return "mid";
+            if (c0 === 121 && match_ascii(src, start, "yes")) return "yes";
+            if (c0 === 115 && match_ascii(src, start, "smd")) return "smd";
+            break;
+        case 4:
+            if (c0 === 117 && match_ascii(src, start, "uuid")) return "uuid";
+            if (c0 === 115 && match_ascii(src, start, "size")) return "size";
+            if (c0 === 116 && match_ascii(src, start, "type")) return "type";
+            if (c0 === 102) {
+                if (match_ascii(src, start, "fill")) return "fill";
+                if (match_ascii(src, start, "font")) return "font";
+            }
+            if (c0 === 119 && match_ascii(src, start, "wire")) return "wire";
+            if (c0 === 104 && match_ascii(src, start, "hide")) return "hide";
+            if (c0 === 110 && match_ascii(src, start, "none")) return "none";
+            if (c0 === 114 && match_ascii(src, start, "rect")) return "rect";
+            if (c0 === 111 && match_ascii(src, start, "oval")) return "oval";
+            if (c0 === 122 && match_ascii(src, start, "zone")) return "zone";
+            if (c0 === 70 && match_ascii(src, start, "F.Cu")) return "F.Cu";
+            if (c0 === 66 && match_ascii(src, start, "B.Cu")) return "B.Cu";
+            break;
+        case 5:
+            if (c0 === 108 && match_ascii(src, start, "layer")) return "layer";
+            if (c0 === 119 && match_ascii(src, start, "width")) return "width";
+            if (c0 === 115) {
+                if (match_ascii(src, start, "start")) return "start";
+                if (match_ascii(src, start, "solid")) return "solid";
+            }
+            if (c0 === 100 && match_ascii(src, start, "drill")) return "drill";
+            if (c0 === 108 && match_ascii(src, start, "label")) return "label";
+            if (c0 === 70 && match_ascii(src, start, "F.Fab")) return "F.Fab";
+            if (c0 === 66 && match_ascii(src, start, "B.Fab")) return "B.Fab";
+            break;
+        case 6:
+            if (c0 === 108 && match_ascii(src, start, "layers")) return "layers";
+            if (c0 === 115) {
+                if (match_ascii(src, start, "stroke")) return "stroke";
+                if (match_ascii(src, start, "symbol")) return "symbol";
+            }
+            if (c0 === 116 && match_ascii(src, start, "tstamp")) return "tstamp";
+            if (c0 === 99 && match_ascii(src, start, "circle")) return "circle";
+            if (c0 === 108 && match_ascii(src, start, "locked")) return "locked";
+            if (c0 === 70 && match_ascii(src, start, "F.Mask")) return "F.Mask";
+            if (c0 === 66 && match_ascii(src, start, "B.Mask")) return "B.Mask";
+            if (c0 === 73 && match_ascii(src, start, "In1.Cu")) return "In1.Cu";
+            if (c0 === 73 && match_ascii(src, start, "In2.Cu")) return "In2.Cu";
+            break;
+        case 7:
+            if (c0 === 115 && match_ascii(src, start, "segment")) return "segment";
+            if (c0 === 101 && match_ascii(src, start, "effects")) return "effects";
+            if (c0 === 102) {
+                if (match_ascii(src, start, "fp_line")) return "fp_line";
+                if (match_ascii(src, start, "fp_text")) return "fp_text";
+                if (match_ascii(src, start, "fp_poly")) return "fp_poly";
+            }
+            if (c0 === 112 && match_ascii(src, start, "polygon")) return "polygon";
+            if (c0 === 100 && match_ascii(src, start, "default")) return "default";
+            if (c0 === 106 && match_ascii(src, start, "justify")) return "justify";
+            if (c0 === 70) {
+                if (match_ascii(src, start, "F.SilkS")) return "F.SilkS";
+                if (match_ascii(src, start, "F.CrtYd")) return "F.CrtYd";
+                if (match_ascii(src, start, "F.Paste")) return "F.Paste";
+            }
+            if (c0 === 66) {
+                if (match_ascii(src, start, "B.SilkS")) return "B.SilkS";
+                if (match_ascii(src, start, "B.CrtYd")) return "B.CrtYd";
+                if (match_ascii(src, start, "B.Paste")) return "B.Paste";
+            }
+            break;
+        case 8:
+            if (c0 === 112 && match_ascii(src, start, "property")) return "property";
+            if (c0 === 112 && match_ascii(src, start, "polyline")) return "polyline";
+            break;
+        case 9:
+            if (c0 === 102 && match_ascii(src, start, "footprint")) return "footprint";
+            if (c0 === 116 && match_ascii(src, start, "thickness")) return "thickness";
+            if (c0 === 116 && match_ascii(src, start, "thru_hole")) return "thru_hole";
+            if (c0 === 114 && match_ascii(src, start, "roundrect")) return "roundrect";
+            if (c0 === 69 && match_ascii(src, start, "Edge.Cuts")) return "Edge.Cuts";
+            break;
+        case 12:
+            if (c0 === 70 && match_ascii(src, start, "F.Silkscreen")) return "F.Silkscreen";
+            if (c0 === 66 && match_ascii(src, start, "B.Silkscreen")) return "B.Silkscreen";
+            break;
+        case 14:
+            if (c0 === 102 && match_ascii(src, start, "filled_polygon")) return "filled_polygon";
+            if (c0 === 101 && match_ascii(src, start, "embedded_files")) return "embedded_files";
+            break;
+    }
+    return src.substring(start, end);
+}
+
+// Reusable scratch buffer for packing `(pts (xy x y) ...)` directly into a
+// Float64Array without allocating intermediate `["xy", x, y]` JS Arrays.
+// Reset back to a tiny buffer whenever it grows large so idle RAM stays ~0.
+const PTS_SCRATCH_BASE_LEN = 2048; // 16 KB
+let _pts_scratch = new Float64Array(PTS_SCRATCH_BASE_LEN);
+
+export function release_pts_scratch(): void {
+    if (_pts_scratch.length > PTS_SCRATCH_BASE_LEN) {
+        _pts_scratch = new Float64Array(PTS_SCRATCH_BASE_LEN);
+    }
+}
+
+// Attempt to parse the body of `(pts ...)` starting at `i` (just after `"pts"`)
+// directly into an exact-sized Float64Array of interleaved `[x0, y0, x1, y1, ...]`.
+// Returns `{ coords, nextIndex }` when every child is `(xy num num)` and the
+// closing `)` of `(pts ...)` was consumed; returns `null` if any child is not
+// a plain `(xy num num)` (e.g. contains `(arc ...)`), leaving the caller free
+// to fall back to general listification from `i`.
+function try_pack_pts(
+    src: string,
+    i: number,
+    end: number,
+): { coords: Float64Array; nextIndex: number } | null {
+    let count = 0;
+    let buf = _pts_scratch;
+
+    while (i < end) {
+        let c = src.charCodeAt(i);
+        while (i < end && is_ws_code(c)) {
+            i++;
+            if (i < end) c = src.charCodeAt(i);
+        }
+        if (i >= end) return null;
+        if (c === CC_CLOSE) {
+            // Exact-sized copy so the retained POD has zero slack bytes.
+            const coords = buf.slice(0, count);
+            return { coords, nextIndex: i + 1 };
+        }
+        if (c !== CC_OPEN) return null;
+        i++;
+        while (i < end && is_ws_code(src.charCodeAt(i))) i++;
+        // Expect exact `xy` followed by whitespace.
+        if (
+            i + 2 >= end ||
+            src.charCodeAt(i) !== 120 || // 'x'
+            src.charCodeAt(i + 1) !== 121 || // 'y'
+            !is_ws_code(src.charCodeAt(i + 2))
+        ) {
+            return null;
+        }
+        i += 3;
+
+        // First coordinate (x)
+        while (i < end && is_ws_code(src.charCodeAt(i))) i++;
+        const xStart = i;
+        while (i < end) {
+            const cc = src.charCodeAt(i);
+            if (cc === CC_CLOSE || is_ws_code(cc) || cc === CC_OPEN) break;
+            i++;
+        }
+        const x = parse_numeric_slice(src, xStart, i);
+        if (x === undefined) return null;
+
+        // Second coordinate (y)
+        while (i < end && is_ws_code(src.charCodeAt(i))) i++;
+        const yStart = i;
+        while (i < end) {
+            const cc = src.charCodeAt(i);
+            if (cc === CC_CLOSE || is_ws_code(cc) || cc === CC_OPEN) break;
+            i++;
+        }
+        const y = parse_numeric_slice(src, yStart, i);
+        if (y === undefined) return null;
+
+        while (i < end && is_ws_code(src.charCodeAt(i))) i++;
+        if (i >= end || src.charCodeAt(i) !== CC_CLOSE) return null;
+        i++; // consume ')' of (xy x y)
+
+        if (count + 2 > buf.length) {
+            const next = new Float64Array(buf.length * 2);
+            next.set(buf);
+            buf = next;
+            _pts_scratch = buf;
+        }
+        buf[count++] = x;
+        buf[count++] = y;
+    }
+
+    return null;
+}
+
+export function listify_range(
+    src: string,
+    startIdx: number,
+    endIdx: number,
+    packPts = false,
+): List {
     const root: List = [];
     // Stack of open lists; the top is the current list we push into.
     const stack: List[] = [root];
     let top: List = root;
-    const n = src.length;
-    let i = 0;
+    let i = startIdx;
 
-    while (i < n) {
+    while (i < endIdx) {
         const c = src.charCodeAt(i);
 
         if (c === CC_OPEN) {
@@ -405,7 +693,7 @@ export function listify(src: string): List {
             let j = start;
             let escaping = false;
             let firstBs = -1;
-            while (j < n) {
+            while (j < endIdx) {
                 const cj = src.charCodeAt(j);
                 if (!escaping && cj === CC_QUOTE) break;
                 if (!escaping && cj === CC_BACKSLASH) {
@@ -414,7 +702,11 @@ export function listify(src: string): List {
                 } else escaping = false;
                 j++;
             }
-            top.push(decode_string(src, start, j, firstBs));
+            const str =
+                firstBs < 0
+                    ? read_atom_slice(src, start, j)
+                    : decode_string(src, start, j, firstBs);
+            top.push(str);
             i = j + 1; // skip closing quote
             continue;
         }
@@ -424,28 +716,186 @@ export function listify(src: string): List {
         const startsNumeric =
             c === CC_MINUS || c === CC_PLUS || is_digit_code(c);
         let j = i + 1;
-        while (j < n) {
+        while (j < endIdx) {
             const cj = src.charCodeAt(j);
             if (cj === CC_CLOSE || is_ws_code(cj) || cj === CC_OPEN) break;
             j++;
         }
-        const text = src.substring(start, j);
 
         if (startsNumeric) {
-            // Reproduce the reference number/hex/atom classification. The
-            // reference degrades to an atom the moment it sees a char that
-            // isn't valid in a number/hex run; the emitted atom is the whole
-            // substring from the numeric start. So: a run is a NUMBER only if
-            // it's a well-formed decimal or hex literal; otherwise it's an ATOM.
-            const num = classify_numeric(text);
-            top.push(num === undefined ? text : num);
-        } else {
-            top.push(text);
+            const num = parse_numeric_slice(src, start, j);
+            top.push(num === undefined ? read_atom_slice(src, start, j) : num);
+            i = j;
+            continue;
+        }
+
+        const atom = read_atom_slice(src, start, j);
+        top.push(atom);
+        i = j;
+
+        // Fast-path `(pts (xy x y) ...)` straight into a packed Float64Array
+        // without allocating an `["xy", x, y]` Array per vertex.
+        if (packPts && atom === "pts" && top.length === 1 && stack.length > 1) {
+            const packed = try_pack_pts(src, i, endIdx);
+            if (packed !== null) {
+                top.push(packed.coords as any);
+                stack.pop();
+                top = stack[stack.length - 1]!;
+                i = packed.nextIndex;
+            }
+        }
+    }
+
+    return root;
+}
+
+export function listify(src: string): List {
+    return listify_range(src, 0, src.length, false);
+}
+
+/**
+ * Stream direct child expressions of a single outer S-expression `(expectedTag ...)`
+ * within `src[startIdx, endIdx)` without materializing an AST for the whole
+ * buffer. Each child `(tag ...)` invokes `onChild(tag, childStart, childEnd)`
+ * where `src.slice(childStart, childEnd)` is the exact child list; returning
+ * without calling `listify_range` skips that child in O(1) memory.
+ *
+ * Returns `true` when the outer expression matched `expectedTag` and was fully
+ * scanned, or `false` if the input isn't a standard `(expectedTag ...)` list
+ * (letting the caller fall back to `listify`).
+ */
+export function scan_sexpr_children(
+    src: string,
+    startIdx: number,
+    endIdx: number,
+    expectedTag: string,
+    onChild: (tag: string, childStart: number, childEnd: number) => void,
+    onScalar?: (value: string | number) => void,
+): boolean {
+    let i = startIdx;
+    while (i < endIdx && is_ws_code(src.charCodeAt(i))) i++;
+    if (i >= endIdx || src.charCodeAt(i) !== CC_OPEN) return false;
+    i++; // consume outer '('
+
+    while (i < endIdx && is_ws_code(src.charCodeAt(i))) i++;
+    const headStart = i;
+    while (i < endIdx) {
+        const c = src.charCodeAt(i);
+        if (c === CC_CLOSE || c === CC_OPEN || is_ws_code(c)) break;
+        i++;
+    }
+    if (
+        i - headStart !== expectedTag.length ||
+        !match_ascii(src, headStart, expectedTag)
+    ) {
+        return false;
+    }
+
+    while (i < endIdx) {
+        let c = src.charCodeAt(i);
+        while (i < endIdx && is_ws_code(c)) {
+            i++;
+            if (i < endIdx) c = src.charCodeAt(i);
+        }
+        if (i >= endIdx) break;
+        if (c === CC_CLOSE) {
+            // Ensure no trailing non-whitespace tokens follow the closing ')';
+            // malformed files with a premature extra ')' fall back to listify
+            // so error reporting matches legacy behavior instead of truncating.
+            i++;
+            while (i < endIdx && is_ws_code(src.charCodeAt(i))) i++;
+            return i >= endIdx;
+        }
+        if (c === CC_OPEN) {
+            const childStart = i;
+            i++;
+            // Read child's head tag without allocating a slice for known tags.
+            while (i < endIdx && is_ws_code(src.charCodeAt(i))) i++;
+            const tagStart = i;
+            let tagEnd = i;
+            if (i < endIdx && src.charCodeAt(i) !== CC_OPEN && src.charCodeAt(i) !== CC_CLOSE && src.charCodeAt(i) !== CC_QUOTE) {
+                while (tagEnd < endIdx) {
+                    const tc = src.charCodeAt(tagEnd);
+                    if (tc === CC_CLOSE || tc === CC_OPEN || is_ws_code(tc)) break;
+                    tagEnd++;
+                }
+            }
+            const tag =
+                tagEnd > tagStart
+                    ? read_atom_slice(src, tagStart, tagEnd)
+                    : "";
+            // Advance to matching ')' of this child, skipping quoted strings.
+            i = tagEnd;
+            let depth = 1;
+            while (i < endIdx && depth > 0) {
+                const sc = src.charCodeAt(i);
+                if (sc === CC_QUOTE) {
+                    i++;
+                    let esc = false;
+                    while (i < endIdx) {
+                        const qc = src.charCodeAt(i);
+                        if (!esc && qc === CC_QUOTE) {
+                            i++;
+                            break;
+                        }
+                        esc = !esc && qc === CC_BACKSLASH;
+                        i++;
+                    }
+                    continue;
+                }
+                if (sc === CC_OPEN) depth++;
+                else if (sc === CC_CLOSE) depth--;
+                i++;
+            }
+            onChild(tag, childStart, i);
+            continue;
+        }
+        if (c === CC_QUOTE) {
+            const sStart = i + 1;
+            let j = sStart;
+            let esc = false;
+            let firstBs = -1;
+            while (j < endIdx) {
+                const cj = src.charCodeAt(j);
+                if (!esc && cj === CC_QUOTE) break;
+                if (!esc && cj === CC_BACKSLASH) {
+                    esc = true;
+                    if (firstBs < 0) firstBs = j;
+                } else esc = false;
+                j++;
+            }
+            if (onScalar) {
+                onScalar(
+                    firstBs < 0
+                        ? read_atom_slice(src, sStart, j)
+                        : decode_string(src, sStart, j, firstBs),
+                );
+            }
+            i = j + 1;
+            continue;
+        }
+        // Bare scalar atom or number
+        const aStart = i;
+        const startsNumeric =
+            c === CC_MINUS || c === CC_PLUS || is_digit_code(c);
+        let j = i + 1;
+        while (j < endIdx) {
+            const cj = src.charCodeAt(j);
+            if (cj === CC_CLOSE || is_ws_code(cj) || cj === CC_OPEN) break;
+            j++;
+        }
+        if (onScalar) {
+            if (startsNumeric) {
+                const num = parse_numeric_slice(src, aStart, j);
+                onScalar(num === undefined ? read_atom_slice(src, aStart, j) : num);
+            } else {
+                onScalar(read_atom_slice(src, aStart, j));
+            }
         }
         i = j;
     }
 
-    return root;
+    return true;
 }
 
 // Returns the parsed number for a numeric-looking token, or undefined if the

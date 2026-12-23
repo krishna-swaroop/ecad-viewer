@@ -161,24 +161,18 @@ export class StrokeFont extends Font {
             );
         }
 
-        const key = this._shape_cache_key(
-            text,
-            size,
-            style,
-            angle,
-            mirror,
-            origin,
-        );
+        const key = this._shape_cache_key(text, size, style, angle, mirror);
         let entry = this._shape_cache.get(key);
 
         if (!entry) {
+            const zero = new Vec2(0, 0);
             entry = this._shape_text(
                 text,
                 size,
-                new Vec2(0, 0),
+                zero,
                 angle,
                 mirror,
-                origin,
+                zero,
                 style,
             );
             if (this._shape_cache.size >= StrokeFont._shape_cache_max) {
@@ -194,10 +188,13 @@ export class StrokeFont extends Font {
             this._shape_cache.set(key, entry);
         }
 
-        // Strokes have already been mirrored and rotated about `origin`, so
-        // they move by the mirror/rotation of the position offset. The bbox
-        // and the cursor advance are kept in unrotated space, so they move by
-        // the plain position.
+        // Strokes are cached mirrored and rotated about (0, 0). For any local
+        // point p shaped at `position` with pivot `origin`, the linear mirror+
+        // rotation satisfies:
+        //   transform(position + p, origin) = transform(p, 0) + transform(position, origin)
+        // so shifting the cached local strokes by transform(position, origin)
+        // matches shaping directly at (position, origin) with ~100% cache reuse
+        // across repeated text strings anywhere on the board/schematic.
         const offset = this._shape_position_offset(
             angle,
             mirror,
@@ -251,8 +248,8 @@ export class StrokeFont extends Font {
     }
 
     /**
-     * Computes the translation to apply to origin-shaped glyphs so that they
-     * land where they would have been if shaped directly at `position`.
+     * Computes the world translation for glyphs cached around (0, 0) so they
+     * land at the exact same coordinates as shaping at `position` with pivot `origin`.
      */
     private _shape_position_offset(
         angle: Angle,
@@ -260,18 +257,14 @@ export class StrokeFont extends Font {
         origin: Vec2,
         position: Vec2,
     ): Vec2 {
-        const transform_point = (p: Vec2): Vec2 => {
-            let q = p.copy();
-            if (mirror) {
-                q.x = origin.x - (q.x - origin.x);
-            }
-            if (angle.degrees != 0) {
-                q = angle.rotate_point(q, origin);
-            }
-            return q;
-        };
-
-        return transform_point(position).sub(transform_point(new Vec2(0, 0)));
+        let q = position.copy();
+        if (mirror) {
+            q.x = origin.x - (q.x - origin.x);
+        }
+        if (angle.degrees != 0) {
+            q = angle.rotate_point(q, origin);
+        }
+        return q;
     }
 
     private _shape_cache_key(
@@ -280,7 +273,6 @@ export class StrokeFont extends Font {
         style: TextStyle,
         angle: Angle,
         mirror: boolean,
-        origin: Vec2,
     ): string {
         return [
             text,
@@ -293,8 +285,6 @@ export class StrokeFont extends Font {
             style.underline ? 1 : 0,
             angle.degrees,
             mirror ? 1 : 0,
-            origin.x,
-            origin.y,
         ].join("\u0000");
     }
 

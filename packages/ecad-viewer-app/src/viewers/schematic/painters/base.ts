@@ -5,6 +5,21 @@
 */
 
 import type { Color } from "../../../base/color";
+import type { Vec2 } from "../../../base/math";
+import { Polyline } from "../../../graphics";
+import type { ProjectSettings } from "../../../kicad/project-settings";
+import {
+    NetclassTable,
+    type LineStyle,
+    type NetclassStyle,
+} from "../../../kicad/netclass";
+import {
+    DEFAULT_DASH_RATIOS,
+    styled_pieces,
+    type DashRatios,
+} from "../line-style";
+
+const BUILTIN_DEFAULT = new NetclassTable().default_style;
 import type { SchematicTheme } from "../../../kicad";
 import * as schematic_items from "../../../kicad/schematic";
 import { DocumentPainter, ItemPainter } from "../../base/painter";
@@ -70,6 +85,51 @@ export abstract class SchematicItemPainter extends ItemPainter {
 
     protected dim_if_needed(color: Color) {
         return this.is_dimmed ? this.dim_color(color) : color;
+    }
+
+    /**
+     * The netclass style of the net `uuid` is on in the painted instance;
+     * KiCad's built-in Default without a project.
+     */
+    protected netclass(uuid: string | undefined): NetclassStyle {
+        return (
+            this.view_painter.active_instance_context?.netclass(uuid) ??
+            BUILTIN_DEFAULT
+        );
+    }
+
+    /** The project's dashed-line ratios (`schematic.drawing`). */
+    protected get dash_ratios(): DashRatios {
+        const project = this.view_painter.active_instance_context?.document
+            .project as { settings?: ProjectSettings } | undefined;
+        const drawing = project?.settings?.schematic?.drawing;
+        return {
+            dash:
+                drawing?.dashed_lines_dash_length_ratio ??
+                DEFAULT_DASH_RATIOS.dash,
+            gap:
+                drawing?.dashed_lines_gap_length_ratio ??
+                DEFAULT_DASH_RATIOS.gap,
+        };
+    }
+
+    /** Draw a polyline solid, dashed or dotted. */
+    protected styled_line(
+        pts: Vec2[],
+        width: number,
+        style: LineStyle,
+        color: Color,
+    ) {
+        for (const piece of styled_pieces(pts, style, width, this.dash_ratios))
+            this.gfx.line(new Polyline(piece, width, color));
+    }
+
+    /**
+     * An item's own colour when it has one, else the theme's layer colour —
+     * the order SCH_PAINTER::getRenderColor resolves them in.
+     */
+    protected item_color(own: Color | undefined, layer_color: Color) {
+        return own && !own.is_transparent_black ? own : layer_color;
     }
 
     protected determine_stroke(

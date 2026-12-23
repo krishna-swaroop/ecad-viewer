@@ -14,7 +14,7 @@ import { Angle, Arc, BBox, Matrix3, Vec2 } from "../../base/math";
 import { Circle, Color, Polygon, Polyline, Renderer } from "../../graphics";
 import * as board_items from "../../kicad/board";
 import { EDAText, StrokeFont } from "../../kicad/text";
-import { DocumentPainter } from "../base/painter";
+import { DocumentPainter, type PaintableDocument } from "../base/painter";
 import {
     diff_status_color,
     type EcadDiffPaintStatus,
@@ -26,6 +26,9 @@ import {
     LayerSet,
     ViewLayer,
     copper_layers_between,
+    is_copper,
+    is_net_layer,
+    pad_color,
     virtual_layer_for,
 } from "./layers";
 import type { BoardTheme } from "../../kicad";
@@ -34,8 +37,10 @@ import {
     LineInteractiveItem,
     type BoardInteractiveItem,
 } from "../../kicad/board_bbox_visitor";
+import { BoardSubstrate } from "./board-substrate";
 import { FootprintPainter } from "./footprint-painter";
 import { BoardItemPainter } from "./painter-base";
+import { net_color } from "./net-colors";
 import { PadPainter } from "./pad-painter";
 import { ZonePainter } from "./zone-painter";
 
@@ -108,6 +113,18 @@ class PolyPainter extends BoardItemPainter {
     }
 }
 
+class CurvePainter extends BoardItemPainter {
+    classes = [board_items.GrCurve, board_items.FpCurve];
+
+    layers_for(item: board_items.GrCurve | board_items.FpCurve) {
+        return [item.layer];
+    }
+
+    paint(layer: ViewLayer, c: board_items.GrCurve | board_items.FpCurve) {
+        this.gfx.line(new Polyline(c.points, c.width, layer.color));
+    }
+}
+
 class ArcPainter extends BoardItemPainter {
     classes = [board_items.GrArc, board_items.FpArc];
 
@@ -134,21 +151,19 @@ class CirclePainter extends BoardItemPainter {
         const color = layer.color;
 
         const radius = c.center.sub(c.end).magnitude;
-        const arc = new Arc(
-            c.center,
-            radius,
-            new Angle(0),
-            new Angle(2 * Math.PI),
-            c.width,
-        );
+        const width = c.width ?? 0;
 
         if (board_items.should_fill(c)) {
-            this.gfx.circle(
-                new Circle(arc.center, arc.radius + (c.width ?? 0), color),
-            );
+            this.gfx.circle(new Circle(c.center, radius + width, color));
         } else {
-            const points = arc.to_polyline();
-            this.gfx.line(new Polyline(points, arc.width, color));
+            this.gfx.circle(
+                new Circle(
+                    c.center,
+                    radius + width / 2,
+                    color,
+                    Math.max(0, radius - width / 2),
+                ),
+            );
         }
     }
 }
@@ -221,7 +236,9 @@ class ViaPainter extends BoardItemPainter {
             layer.name.endsWith("HoleWalls") ||
             BoardItemPainter.is_interactive_layer(layer.name)
         ) {
-            this.gfx.circle(new Circle(v.at.position, v.size / 2, color));
+            this.gfx.circle(
+                new Circle(v.at.position, v.size / 2, color, v.drill / 2),
+            );
         } else if (layer.name.endsWith("Holes")) {
             this.gfx.circle(new Circle(v.at.position, v.drill / 2, color));
 
@@ -291,8 +308,9 @@ class FpTextPainter extends BoardItemPainter {
     classes = [board_items.FpText, board_items.Property_Kicad_8];
 
     layers_for(t: board_items.FpText | board_items.Property_Kicad_8) {
-        const layer_name =
-            t instanceof board_items.FpText ? t.layer.name : t.layer;
+        // A property that is not drawn, such as ki_fp_filters, has no layer.
+        if (!t.layer) return [];
+        const layer_name = t.layer.name;
 
         switch (t.type) {
             case "reference":
@@ -655,15 +673,30 @@ class DimensionPainter extends BoardItemPainter {
     }
 }
 
+class BoardSubstratePainter extends BoardItemPainter {
+    classes = [BoardSubstrate];
+
+    layers_for(_item: BoardSubstrate) {
+        return [LayerNames.board_substrate];
+    }
+
+    paint(layer: ViewLayer, s: BoardSubstrate) {
+        if (!s.triangles.length) return;
+        this.gfx.polygon(
+            Polygon.from_triangles(s.triangles, s.bbox, layer.color),
+        );
+    }
+}
+
 /** Alpha of the dim pass drawn over the board while nets are highlighted. */
 export const HIGHLIGHT_DIM_OPACITY = 0.72;
 
 /**
- * Opacity of highlighted zone fills. Below the zone layers' own 0.6 because
- * the emphasis sits above every native layer, and a pour of the highlighted
- * net would otherwise hide the dimmed tracks of other nets crossing it.
+ * Opacity of highlighted zone fills. Above the zone layers' own, to stand out
+ * on the dimmed board, but still faint: the emphasis sits above every native
+ * layer, and would otherwise hide the tracks of other nets crossing it.
  */
-export const ZONE_EMPHASIS_OPACITY = 0.45;
+export const ZONE_EMPHASIS_OPACITY = 0.35;
 
 export class BoardPainter extends DocumentPainter {
     override theme: BoardTheme;
@@ -675,6 +708,7 @@ export class BoardPainter extends DocumentPainter {
             new RectPainter(this, gfx),
             new PolyPainter(this, gfx),
             new ArcPainter(this, gfx),
+            new CurvePainter(this, gfx),
             new CirclePainter(this, gfx),
             new TraceSegmentPainter(this, gfx),
             new TraceArcPainter(this, gfx),
@@ -685,7 +719,86 @@ export class BoardPainter extends DocumentPainter {
             new GrTextPainter(this, gfx),
             new FpTextPainter(this, gfx),
             new DimensionPainter(this, gfx),
+            new BoardSubstratePainter(this, gfx),
         ];
+    }
+
+    /**
+     * The board's own items plus its body. A comparison scene is drawn in
+     * diff colours over a neutral canvas, so it gets no body.
+     */
+    protected override *items_for(
+        document: PaintableDocument,
+    ): Generator<unknown, void, void> {
+        yield* document.items();
+        if (
+            !this.diff_presentation &&
+            document instanceof board_items.KicadPCB
+        ) {
+            yield BoardSubstrate.for_board(document);
+        }
+    }
+
+    /** The board whose nets colour its copper, or null for layer colours. */
+    net_colored: board_items.KicadPCB | null = null;
+
+    #net_colors = new Map<number, Color>();
+
+    /** The colour an item takes from its net on `layer`, if it takes one. */
+    #net_color_for(layer: ViewLayer, item: unknown): Color | null {
+        const board = this.net_colored;
+        if (!board || item instanceof board_items.Footprint) return null;
+        const emphasised = BoardItemPainter.is_interactive_layer(layer.name);
+        if (!emphasised && !is_net_layer(layer.name)) return null;
+
+        const is_pad = item instanceof board_items.Pad;
+        let net: number;
+        if (is_pad) {
+            net = item.net?.number ?? 0;
+        } else if (
+            item instanceof board_items.LineSegment ||
+            item instanceof board_items.ArcSegment ||
+            item instanceof board_items.Via ||
+            item instanceof board_items.Zone
+        ) {
+            net = item.net;
+        } else if (is_copper(layer.name)) {
+            // Text and drawings.
+            net = 0;
+        } else {
+            // Part of a pad, whose colour is already in place.
+            return null;
+        }
+        let color = this.#net_colors.get(net);
+        if (!color) {
+            color = net_color(net ? board.getNetName(net) : undefined);
+            this.#net_colors.set(net, color);
+        }
+        return is_pad ? pad_color(color) : color;
+    }
+
+    override paint_item(layer: ViewLayer, item: unknown, ...rest: any[]) {
+        const color = this.#net_color_for(layer, item);
+        if (!color) {
+            super.paint_item(layer, item, ...rest);
+            return;
+        }
+        const previous_transform = this.gfx.color_transform;
+        this.gfx.color_transform = (own) => color.with_alpha(own.a);
+        try {
+            super.paint_item(layer, item, ...rest);
+        } finally {
+            this.gfx.color_transform = previous_transform;
+        }
+    }
+
+    /** Paint the copper again, and nothing else, after its colours changed. */
+    repaint_copper() {
+        for (const layer of this.layers.in_order()) {
+            if (!is_net_layer(layer.name)) continue;
+            layer.graphics?.dispose();
+            this.paint_layer(layer);
+        }
     }
 
     /**
@@ -756,6 +869,7 @@ export class BoardPainter extends DocumentPainter {
         for (const layer of [
             this.layers.selection_bg,
             this.layers.selection_fg,
+            this.layers.selection_under,
             this.layers.selection_mask,
         ]) {
             layer.clear();
@@ -834,8 +948,7 @@ export class BoardPainter extends DocumentPainter {
         const any_copper_visible = (layers: string[]) =>
             layers.some(
                 (name) =>
-                    name === "*.Cu" ||
-                    (name.endsWith(".Cu") && layer_visible(name)),
+                    is_copper(name) && (name === "*.Cu" || layer_visible(name)),
             );
 
         // Dim pass: one board-sized quad. Its opacity is the layer's, so the
@@ -852,9 +965,10 @@ export class BoardPainter extends DocumentPainter {
             layer.graphics.composite_operation = "source-over";
         }
 
-        // Emphasis pass, split over two layers so a highlighted pour sits
+        // Emphasis pass, split over three layers so a highlighted pour sits
         // under the tracks and at its own translucency: zone fills on the
-        // foreground layer, tracks / vias / pads on the mask layer above it.
+        // foreground layer, teardrops above it, and tracks / vias / pads,
+        // which teardrops must not cover, on the mask layer on top.
         // Vertex alpha is not blended by the renderer; layer opacity is.
         let bbox: BBox | null = null;
         let zone_bbox: BBox | null = null;
@@ -867,6 +981,7 @@ export class BoardPainter extends DocumentPainter {
             this.gfx.start_layer(layer.name);
             for (const zone of board.zones) {
                 if (!nets.has(zone.net) || !zone.filled_polygons) continue;
+                if (zone.is_teardrop) continue;
                 const zone_layers = zone.layers ?? [zone.layer];
                 if (!zone_layers.some((name) => layer_visible(name))) continue;
                 this.paint_item(layer, zone);
@@ -875,6 +990,18 @@ export class BoardPainter extends DocumentPainter {
                     zone_bbox = zone_bbox
                         ? BBox.combine([zone_bbox, box])
                         : box;
+            }
+            layer.graphics = this.gfx.end_layer();
+            layer.graphics.composite_operation = "source-over";
+        }
+        {
+            const layer = this.layers.selection_under;
+            this.gfx.start_layer(layer.name);
+            for (const zone of board.zones) {
+                if (!zone.is_teardrop || !nets.has(zone.net)) continue;
+                if (!zone.layer_names.some((name) => layer_visible(name)))
+                    continue;
+                this.paint_item(layer, zone);
             }
             layer.graphics = this.gfx.end_layer();
             layer.graphics.composite_operation = "source-over";

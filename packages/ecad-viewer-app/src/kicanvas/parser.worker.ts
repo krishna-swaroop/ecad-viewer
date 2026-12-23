@@ -4,6 +4,7 @@ import {
     triangulate_flat,
     triangulation_ready,
 } from "../graphics/webgl/triangulate";
+import { zone_outline } from "../kicad/zone-outline";
 
 /** A parsed file, and whether its text needs the CJK glyph set. */
 export type ParseResult = { pod: any; has_cjk: boolean };
@@ -22,10 +23,38 @@ export class ParserWorker {
 
     parse_board(buf: ArrayBuffer): ParseResult {
         const content = new TextDecoder().decode(buf);
-        return {
-            pod: new BoardParser().parse(content),
+        const pod = new BoardParser().parse(content);
+        const result: ParseResult = {
+            pod,
             has_cjk: has_cjk(content),
         };
+        const buffers: ArrayBuffer[] = [];
+        const seen = new Set<ArrayBuffer>();
+        const collect_zones = (zones: any[] | undefined) => {
+            if (!zones) return;
+            for (const zone of zones) {
+                const fills = zone?.filled_polygons;
+                if (!fills) continue;
+                for (const fill of fills) {
+                    const c = fill?.coords;
+                    if (
+                        c instanceof Float64Array &&
+                        c.buffer instanceof ArrayBuffer &&
+                        !seen.has(c.buffer)
+                    ) {
+                        seen.add(c.buffer);
+                        buffers.push(c.buffer);
+                    }
+                }
+            }
+        };
+        collect_zones(pod.zones);
+        if (pod.footprints) {
+            for (const fp of pod.footprints) {
+                collect_zones(fp?.zones);
+            }
+        }
+        return buffers.length ? transfer(result, buffers) : result;
     }
 
     /**
@@ -46,14 +75,21 @@ export class ParserWorker {
     /**
      * Triangulate rings (interleaved xy) exactly as the WebGL tesselator
      * would, so large zone fills are done here, in parallel, instead of one
-     * after another on the main thread during paint. Results are transferred.
+     * after another on the main thread during paint. Each ring's outline, for
+     * drawing its edge, comes with it. Results are transferred.
      */
-    async triangulate_rings(rings: Float64Array[]) {
+    async prepare_fills(rings: Float64Array[]) {
         await triangulation_ready();
-        const out = rings.map((ring) => triangulate_flat(ring));
+        const out = rings.map((ring) => ({
+            triangles: triangulate_flat(ring),
+            outline: zone_outline(ring),
+        }));
         return transfer(
             out,
-            out.map((v) => v.buffer as ArrayBuffer),
+            out.flatMap(({ triangles, outline }) => [
+                triangles.buffer as ArrayBuffer,
+                ...outline.map((l) => l.segments.buffer as ArrayBuffer),
+            ]),
         );
     }
 

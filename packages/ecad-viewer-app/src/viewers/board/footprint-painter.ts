@@ -20,21 +20,40 @@ import { BoardItemPainter } from "./painter-base";
 export class FootprintPainter extends BoardItemPainter {
     classes = [board_items.Footprint];
 
-    layers_for(fp: board_items.Footprint): string[] {
-        const layers = new Set();
+    #items_by_layer = new WeakMap<
+        board_items.Footprint,
+        Map<string, unknown[]>
+    >();
+
+    #bucket_items(fp: board_items.Footprint): Map<string, unknown[]> {
+        let buckets = this.#items_by_layer.get(fp);
+        if (buckets) return buckets;
+        buckets = new Map();
         for (const item of fp.items()) {
             const item_layers = this.view_painter.layers_for(item);
-            for (const layer of item_layers) {
-                layers.add(layer);
+            for (const layer_name of item_layers) {
+                let list = buckets.get(layer_name);
+                if (!list) {
+                    list = [];
+                    buckets.set(layer_name, list);
+                }
+                list.push(item);
             }
         }
+        this.#items_by_layer.set(fp, buckets);
+        return buckets;
+    }
+
+    layers_for(fp: board_items.Footprint): string[] {
+        const buckets = this.#bucket_items(fp);
+        const layers = Array.from(buckets.keys());
         // Footprint-effective DNP adds the isolated hatch layer (VAR-06).
         // Resolution is by UUID and never by reference, and an unknown
         // variant name resolves the base flags (packet 2.4).
         if (fp.effective_dnp(this.active_variant)) {
-            layers.add(LayerNames.dnp);
+            layers.push(LayerNames.dnp);
         }
-        return Array.from(layers.values()) as string[];
+        return layers;
     }
 
     paint(layer: ViewLayer, fp: board_items.Footprint) {
@@ -48,6 +67,11 @@ export class FootprintPainter extends BoardItemPainter {
             return;
         }
 
+        const items = BoardItemPainter.is_interactive_layer(layer.name)
+            ? fp.items()
+            : this.#bucket_items(fp).get(layer.name);
+        if (!items) return;
+
         const matrix = Matrix3.translation(
             fp.at.position.x,
             fp.at.position.y,
@@ -56,16 +80,8 @@ export class FootprintPainter extends BoardItemPainter {
         this.gfx.state.push();
         this.gfx.state.multiply(matrix);
 
-        const its = fp.items();
-
-        for (const item of its) {
-            const item_layers = this.view_painter.layers_for(item);
-            if (
-                BoardItemPainter.is_interactive_layer(layer.name) ||
-                item_layers.includes(layer.name)
-            ) {
-                this.view_painter.paint_item(layer, item);
-            }
+        for (const item of items) {
+            this.view_painter.paint_item(layer, item);
         }
 
         this.gfx.state.pop();

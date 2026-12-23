@@ -7,7 +7,7 @@
 import { Color } from "../base/color";
 import type { IDisposable } from "../base/disposable";
 import { Angle, BBox, Arc as MathArc, Matrix3, Vec2 } from "../base/math";
-import { Arc, Circle, Polygon, Polyline, Image } from "./shapes";
+import { Arc, Circle, Outline, Polygon, Polyline, Image } from "./shapes";
 
 /**
  * KiCanvas' abstraction over various graphics backends.
@@ -128,6 +128,15 @@ export abstract class Renderer implements IDisposable {
     abstract clear_canvas(): void;
 
     /**
+     * Whether the camera is moving. A renderer may then trade smooth edges for
+     * speed: the frame is replaced within milliseconds.
+     */
+    moving = false;
+
+    /** Called when everything of a frame has been drawn. */
+    finish_frame(): void {}
+
+    /**
      * Start a new bbox for automatically tracking bounding boxes of drawn objects.
      */
     start_bbox(): void {
@@ -146,11 +155,27 @@ export abstract class Renderer implements IDisposable {
      * Adds a bbox to the current bbox.
      */
     add_bbox(bb: BBox) {
-        if (!this.#current_bbox) {
+        const cur = this.#current_bbox;
+        if (!cur || !bb.valid) {
             return;
         }
-
-        this.#current_bbox = BBox.combine([this.#current_bbox, bb], bb.context);
+        if (!cur.valid) {
+            cur.x = bb.x;
+            cur.y = bb.y;
+            cur.w = bb.w;
+            cur.h = bb.h;
+            cur.context = bb.context;
+            return;
+        }
+        const x1 = Math.min(cur.x, bb.x);
+        const y1 = Math.min(cur.y, bb.y);
+        const x2 = Math.max(cur.x2, bb.x2);
+        const y2 = Math.max(cur.y2, bb.y2);
+        cur.x = x1;
+        cur.y = y1;
+        cur.w = x2 - x1;
+        cur.h = y2 - y1;
+        cur.context = bb.context;
     }
 
     /**
@@ -348,7 +373,11 @@ export abstract class Renderer implements IDisposable {
             line.color = this.color_transform(line.color);
         }
 
-        line.points = Array.from(this.state.matrix.transform_all(line.points));
+        if (!this.state.matrix.is_identity) {
+            line.points = Array.from(
+                this.state.matrix.transform_all(line.points),
+            );
+        }
 
         // Bounds are only tracked while a painter asked for them. The label
         // layers stroke thousands of lines per repaint and never do, so do
@@ -420,7 +449,9 @@ export abstract class Renderer implements IDisposable {
             return polygon;
         }
 
-        polygon.points = Array.from(matrix.transform_all(polygon.points));
+        if (!matrix.is_identity) {
+            polygon.points = Array.from(matrix.transform_all(polygon.points));
+        }
         // Precomputed triangles are in the polygon's own coordinates; under
         // any other transform they would land in the wrong place, so drop
         // them and let the tesselator triangulate the transformed points.
@@ -433,6 +464,37 @@ export abstract class Renderer implements IDisposable {
         }
 
         return polygon;
+    }
+
+    /**
+     * Draw the edges of an area at a constant width on screen. Backends that
+     * cannot do that draw nothing.
+     */
+    outline(outline: Outline): void {
+        this.prep_outline(outline);
+    }
+
+    protected prep_outline(outline: Outline): Outline {
+        if (outline.color && this.color_transform) {
+            outline.color = this.color_transform(outline.color);
+        }
+        const matrix = this.state.matrix;
+        if (!matrix.is_identity) {
+            const e = matrix.elements;
+            outline.levels = outline.levels.map(({ tolerance, segments }) => {
+                const out = new Float32Array(segments.length);
+                for (let i = 0; i < segments.length; i += 2) {
+                    const x = segments[i]!;
+                    const y = segments[i + 1]!;
+                    out[i] = x * e[0]! + y * e[3]! + e[6]!;
+                    out[i + 1] = x * e[1]! + y * e[4]! + e[7]!;
+                }
+                return { tolerance, segments: out };
+            });
+            outline.bbox = outline.bbox.transform(matrix);
+        }
+        this.add_bbox(outline.bbox);
+        return outline;
     }
 
     /** Draw a list of glyphs */
@@ -453,8 +515,16 @@ export abstract class Renderer implements IDisposable {
     }
 }
 
+/** A colour a whole layer is drawn towards, and how far, from 0 to 1. */
+export interface LayerTint {
+    color: Color;
+    amount: number;
+}
+
 export abstract class RenderLayer implements IDisposable {
     composite_operation: GlobalCompositeOperation = "source-over";
+    /** Applied as the layer is drawn, so it can change with the view. */
+    tint: LayerTint | null = null;
 
     constructor(
         public readonly renderer: Renderer,

@@ -77,10 +77,10 @@ export interface I_PCBPlotParams {
 }
 
 export interface I_Setup {
-    pad_to_mask_clearance: number;
+    pad_to_mask_clearance?: number;
     solder_mask_min_width: number;
-    pad_to_paste_clearance: number;
-    pad_to_paste_clearance_ratio: number;
+    pad_to_paste_clearance?: number;
+    pad_to_paste_clearance_ratio?: number;
     aux_axis_origin: { x: number; y: number };
     grid_origin: { x: number; y: number };
     pcbplotparams: I_PCBPlotParams;
@@ -127,9 +127,24 @@ export interface I_Arc extends I_GraphicItem {
 
 export interface I_Poly extends I_GraphicItem {
     pts: ({ x: number; y: number } | I_Arc)[];
+    /**
+     * Optional interleaved xy coordinates for arc-free filled polygons.
+     * When set, `pts` is empty and consumers read `coords` directly without
+     * allocating per-vertex `{ x, y }` objects.
+     */
+    coords?: Float64Array;
     width: number;
     fill: "none" | "solid" | "hatch" | "yes" | "no";
     island: boolean;
+    stroke: I_Stroke;
+}
+
+/** A cubic Bezier: `gr_curve` / `fp_curve`, four control points. */
+export interface I_Curve extends I_GraphicItem {
+    /** Tells a curve apart from a polygon, which also has `pts`. */
+    shape: "curve";
+    pts: { x: number; y: number }[];
+    width: number;
     stroke: I_Stroke;
 }
 
@@ -200,9 +215,9 @@ export interface I_Pad {
     };
     pinfunction: string;
     pintype: string;
-    solder_mask_margin: number;
-    solder_paste_margin: number;
-    solder_paste_margin_ratio: number;
+    solder_mask_margin?: number;
+    solder_paste_margin?: number;
+    solder_paste_margin_ratio?: number;
     clearance: number;
     thermal_width: number;
     thermal_gap: number;
@@ -271,9 +286,9 @@ export interface I_Footprint {
     path: string;
     autoplace_cost90: number;
     autoplace_cost180: number;
-    solder_mask_margin: number;
-    solder_paste_margin: number;
-    solder_paste_ratio: number;
+    solder_mask_margin?: number;
+    solder_paste_margin?: number;
+    solder_paste_margin_ratio?: number;
     clearance: number;
     zone_connect: number;
     thermal_width: number;
@@ -293,7 +308,7 @@ export interface I_Footprint {
     /** Per-variant overrides, in file order; absent when the footprint has none. */
     variants?: I_FootprintVariant[];
     properties: Record<string, string>;
-    drawings: (I_Line | I_Circle | I_Arc | I_Poly | I_Rect)[];
+    drawings: (I_Line | I_Circle | I_Arc | I_Poly | I_Rect | I_Curve)[];
     fp_texts: I_FpText[];
     zones: I_Zone[];
     models: I_Model[];
@@ -305,7 +320,7 @@ export interface I_Property_Kicad_8 {
     name: string;
     value: string;
     at: I_At;
-    layer: string;
+    layer?: { name: string; knockout: boolean };
     unlocked: boolean;
     hide: boolean;
     effects: I_Effects;
@@ -501,6 +516,7 @@ export interface I_KicadPCB {
         | I_Arc
         | I_Poly
         | I_Rect
+        | I_Curve
         | I_GrText
         | I_Dimension
     )[];

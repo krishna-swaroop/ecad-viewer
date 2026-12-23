@@ -4,8 +4,16 @@
     Full text available at: https://opensource.org/licenses/MIT
 */
 
+import { zone_outline, type ZoneOutline } from "./zone-outline";
 import type { CrossHightAble } from "../base/cross_highlight_able";
-import { Angle, BBox, Arc as MathArc, Matrix3, Vec2 } from "../base/math";
+import {
+    Angle,
+    BBox,
+    BezierCurve,
+    Arc as MathArc,
+    Matrix3,
+    Vec2,
+} from "../base/math";
 import { Color } from "../graphics";
 import { LayerNames } from "../viewers/board/layers";
 import {
@@ -39,6 +47,7 @@ export type Drawing =
     | GrArc
     | GrPoly
     | GrRect
+    | GrCurve
     | GrText
     | Dimension;
 
@@ -190,7 +199,9 @@ export class KicadPCB implements BoardNode {
                 // I_Rect has start, end.
                 // I_GrText has text, at.
                 // I_Dimension has type, layer, ...
-                if ("format" in d) {
+                if ("shape" in d && d.shape === "curve") {
+                    this.drawings.push(new GrCurve(d, this));
+                } else if ("format" in d) {
                     this.drawings.push(new Dimension(d as B.I_Dimension, this));
                 } else if ("text" in d) {
                     this.drawings.push(new GrText(d as B.I_GrText, this));
@@ -520,6 +531,23 @@ export class Zone implements BoardNode {
     tstamp: string;
     uuid?: string;
 
+    /**
+     * The layers the zone is on. KiCad writes a single-layer zone as
+     * `(layer "F.Cu")` and only a multi-layer one as `(layers ...)`.
+     */
+    get layer_names(): string[] {
+        if (this.layers?.length) return this.layers;
+        return this.layer ? [this.layer] : [];
+    }
+
+    /**
+     * Whether this is the flare where a track meets a pad, a via or a thinner
+     * track. KiCad stores those as zones, under a name of its own.
+     */
+    get is_teardrop(): boolean {
+        return this.name?.startsWith("$teardrop_") ?? false;
+    }
+
     get bbox() {
         try {
             let bbox: BBox | undefined = undefined;
@@ -664,10 +692,10 @@ export class Layer implements BoardNode {
 export class Setup implements BoardNode {
     // stackup: Stackup;
     typeId: BoardNodeType = "Setup";
-    pad_to_mask_clearance: number;
+    pad_to_mask_clearance?: number;
     solder_mask_min_width: number;
-    pad_to_paste_clearance: number;
-    pad_to_paste_clearance_ratio: number;
+    pad_to_paste_clearance?: number;
+    pad_to_paste_clearance_ratio?: number;
     aux_axis_origin: Vec2;
     grid_origin: Vec2;
     pcbplotparams: PCBPlotParams;
@@ -917,7 +945,7 @@ export class DimensionStyle implements BoardNode {
     }
 }
 
-type FootprintDrawings = FpLine | FpCircle | FpArc | FpPoly | FpRect;
+type FootprintDrawings = FpLine | FpCircle | FpArc | FpPoly | FpRect | FpCurve;
 
 export class Footprint implements BoardNode {
     typeId: BoardNodeType = "Footprint";
@@ -937,9 +965,9 @@ export class Footprint implements BoardNode {
     path: string;
     autoplace_cost90: number;
     autoplace_cost180: number;
-    solder_mask_margin: number;
-    solder_paste_margin: number;
-    solder_paste_ratio: number;
+    solder_mask_margin?: number;
+    solder_paste_margin?: number;
+    solder_paste_margin_ratio?: number;
     clearance: number;
     zone_connect: number;
     thermal_width: number;
@@ -1008,7 +1036,7 @@ export class Footprint implements BoardNode {
         this.autoplace_cost180 = data.autoplace_cost180;
         this.solder_mask_margin = data.solder_mask_margin;
         this.solder_paste_margin = data.solder_paste_margin;
-        this.solder_paste_ratio = data.solder_paste_ratio;
+        this.solder_paste_margin_ratio = data.solder_paste_margin_ratio;
         this.clearance = data.clearance;
         this.zone_connect = data.zone_connect;
         this.thermal_width = data.thermal_width;
@@ -1020,7 +1048,9 @@ export class Footprint implements BoardNode {
         this.drawings = [];
         if (data.drawings) {
             for (const d of data.drawings) {
-                if ("center" in d) {
+                if ("shape" in d && d.shape === "curve") {
+                    this.drawings.push(new FpCurve(d, this));
+                } else if ("center" in d) {
                     this.drawings.push(new FpCircle(d as B.I_Circle, this));
                 } else if ("mid" in d) {
                     this.drawings.push(new FpArc(d as B.I_Arc, this));
@@ -1572,9 +1602,13 @@ export class FilledPolygon extends Poly {
         data: B.I_Poly,
         parent?: Footprint | Pad | Dimension | KicadPCB,
     ) {
-        const packed = !!data.pts && !data.pts.some((pt) => "mid" in pt);
-        super(packed ? { ...data, pts: [] } : data, parent);
-        if (packed) {
+        const has_coords = data.coords instanceof Float64Array;
+        const packed =
+            !has_coords && !!data.pts && !data.pts.some((pt) => "mid" in pt);
+        super(has_coords || packed ? { ...data, pts: [] } : data, parent);
+        if (has_coords) {
+            this.#coords = data.coords;
+        } else if (packed) {
             const coords = new Float64Array(data.pts.length * 2);
             for (let i = 0; i < data.pts.length; i++) {
                 const pt = data.pts[i] as { x: number; y: number };
@@ -1649,6 +1683,20 @@ export class FilledPolygon extends Poly {
 
     /** Bounds of `points`, set with `triangles`. */
     triangles_bbox?: BBox;
+
+    #outline?: ZoneOutline;
+
+    /**
+     * The fill's edges, holes included. The project loader sets it from a
+     * worker for large fills; the others are done here on first use.
+     */
+    get outline(): ZoneOutline {
+        return (this.#outline ??= zone_outline(this.coords));
+    }
+
+    set outline(outline: ZoneOutline | undefined) {
+        this.#outline = outline;
+    }
 }
 
 export class GrPoly extends Poly {
@@ -1697,6 +1745,61 @@ export class GrRect extends Rect {
 
 export class FpRect extends Rect {
     static override expr_start = "fp_rect";
+}
+
+/** A cubic Bezier through four control points. */
+export class Curve extends GraphicItem {
+    static expr_start = "unset";
+
+    curve: BezierCurve;
+    width: number;
+    stroke: Stroke;
+    uuid?: string;
+
+    constructor(
+        data: B.I_Curve,
+        public override parent?: Footprint | Pad | Dimension | KicadPCB,
+    ) {
+        super();
+        this.locked = data.locked;
+        this.layer = data.layer;
+        this.uuid = data.uuid;
+        this.width = data.width;
+        this.tstamp = data.tstamp ?? "";
+        this.stroke = new Stroke(data.stroke);
+        this.width ??= this.stroke?.width || 0;
+
+        const pts = (data.pts ?? []).map((p) => new Vec2(p.x, p.y));
+        // KiCad always writes four; pad a short list so a damaged file still
+        // loads, as a straight segment.
+        while (pts.length < 4) pts.push(pts[pts.length - 1] ?? new Vec2(0, 0));
+        this.curve = new BezierCurve(pts.slice(0, 4));
+    }
+
+    get start() {
+        return this.curve.controlPoints[0]!;
+    }
+
+    get end() {
+        return this.curve.controlPoints[3]!;
+    }
+
+    /** The curve as a polyline from start to end. */
+    get points(): Vec2[] {
+        return this.curve.toPolyline();
+    }
+
+    override get bbox(): BBox {
+        return BBox.from_points(this.points);
+    }
+}
+
+export class GrCurve extends Curve {
+    static override expr_start = "gr_curve";
+}
+
+export class FpCurve extends Curve {
+    static override expr_start = "fp_curve";
 }
 
 export class TextRenderCache implements BoardNode {
@@ -1777,7 +1880,8 @@ export class Property_Kicad_8 {
     name: string;
     value: string;
     at: At;
-    layer: string;
+    /** Unset for a property that is not drawn, such as ki_fp_filters. */
+    layer?: { name: string; knockout: boolean };
     unlocked = false;
     hide = false;
     effects = new Effects();
@@ -1933,9 +2037,9 @@ export class Pad implements CrossHightAble, BoardNode {
     };
     pinfunction: string;
     pintype: string;
-    solder_mask_margin: number;
-    solder_paste_margin: number;
-    solder_paste_margin_ratio: number;
+    solder_mask_margin?: number;
+    solder_paste_margin?: number;
+    solder_paste_margin_ratio?: number;
     clearance: number;
     thermal_width: number;
     thermal_gap: number;

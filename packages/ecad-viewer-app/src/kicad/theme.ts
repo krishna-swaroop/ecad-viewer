@@ -29,6 +29,12 @@ export interface BoardTheme extends BaseTheme {
     b_paste: Color;
     b_silks: Color;
     background: Color;
+    /**
+     * The board body inside Edge.Cuts. Its own key so the body can be themed
+     * apart from the canvas, pad holes and the highlight dim pass, which all
+     * use `background`.
+     */
+    board_substrate: Color;
     cmts_user: Color;
     copper: {
         b: Color;
@@ -138,6 +144,8 @@ export interface SchematicTheme extends BaseTheme {
     sheet_fields: Color;
     sheet_filename: Color;
     sheet_label: Color;
+    /** LAYER_NETCLASS_REFS: netclass flags and their Netclass fields. */
+    netclass_flag: Color;
     sheet_name: Color;
     value: Color;
     wire: Color;

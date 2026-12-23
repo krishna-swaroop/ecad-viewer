@@ -45,6 +45,7 @@ export interface BoardInteractiveItem extends Interactive {
     depth: number;
     net: number | null;
     item: BoardSelectable | null;
+    bbox: BBox;
     is_on_layer: (name: string) => boolean;
     /**
      * The item's actual layer membership. Unlike is_on_layer, which is
@@ -94,6 +95,80 @@ export class FootprintInteractiveItem extends BoxInteractiveItem {
     }
 }
 
+/**
+ * Whether `pos` lies inside the ring `coords` (x0, y0, x1, y1, ...), by the
+ * even-odd rule. KiCad writes each fill as one ring with its holes bridged
+ * in, so even-odd answers "on copper" for a fractured fill as well.
+ */
+export function ring_contains(coords: ArrayLike<number>, pos: Vec2): boolean {
+    let inside = false;
+    const n = coords.length >> 1;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+        const xi = coords[i * 2]!;
+        const yi = coords[i * 2 + 1]!;
+        const xj = coords[j * 2]!;
+        const yj = coords[j * 2 + 1]!;
+        if (
+            yi > pos.y !== yj > pos.y &&
+            pos.x < ((xj - xi) * (pos.y - yi)) / (yj - yi) + xi
+        ) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+/**
+ * A zone as a pick target. KiCad writes a single-layer zone as
+ * `(layer "F.Cu")` and only a multi-layer one as `(layers ...)`, so both are
+ * read; with neither the zone would sit on no layer and never be picked.
+ * It carries the zone's net, so a double-click or shift-click on a pour
+ * reaches that net like a track does, and it is hit on its copper (its fill,
+ * or its outline while unfilled) rather than anywhere in its bounding box.
+ */
+export class ZoneInteractiveItem extends BoxInteractiveItem {
+    #zone: Zone;
+
+    constructor(zone: Zone) {
+        super(
+            zone.bbox,
+            Depth.ZONE,
+            zone.net || null,
+            zone,
+            new Set(zone.layer_names),
+        );
+        this.#zone = zone;
+    }
+
+    override contains(pos: Vec2): boolean {
+        if (!super.contains(pos)) return false;
+        const fills = this.#zone.filled_polygons;
+        if (fills?.length) {
+            return fills.some(
+                (fill) =>
+                    fill.bbox.contains_point(pos) &&
+                    ring_contains(fill.coords, pos),
+            );
+        }
+        const outlines = this.#zone.polygons;
+        if (!outlines.length) return true;
+        return outlines.some((outline) => {
+            const points = outline.points;
+            const coords = new Float64Array(points.length * 2);
+            for (let i = 0; i < points.length; i++) {
+                coords[i * 2] = points[i]!.x;
+                coords[i * 2 + 1] = points[i]!.y;
+            }
+            return ring_contains(coords, pos);
+        });
+    }
+}
+
+/** A named copper layer (`F.Cu`, `In3.Cu`), not a wildcard like `*.Cu`. */
+export function is_copper_layer_name(name: string): boolean {
+    return name.endsWith(".Cu") && !name.includes("*") && !name.includes("&");
+}
+
 export interface BoardLine {
     start: Vec2;
     end: Vec2;
@@ -102,9 +177,23 @@ export interface BoardLine {
 
 export class LineInteractiveItem implements BoardInteractiveItem {
     #line: BoardLine;
+    #bbox?: BBox;
 
     get line() {
         return this.#line;
+    }
+
+    get bbox(): BBox {
+        if (!this.#bbox) {
+            const { start, end, width } = this.#line;
+            const half = width * 0.5;
+            const x1 = Math.min(start.x, end.x) - half;
+            const y1 = Math.min(start.y, end.y) - half;
+            const x2 = Math.max(start.x, end.x) + half;
+            const y2 = Math.max(start.y, end.y) + half;
+            this.#bbox = BBox.from_corners(x1, y1, x2, y2);
+        }
+        return this.#bbox;
     }
 
     is_on_layer(name: string) {
@@ -248,10 +337,8 @@ export class BoardBBoxVisitor extends BoardVisitorBase {
             });
             return;
         }
-        this.#net_info.set(track.net, {
-            routed_length: current.routed_length + track.routed_length,
-            layers: new Set([...current.layers, track.layer]),
-        });
+        current.routed_length += track.routed_length;
+        current.layers.add(track.layer);
     }
     protected override visitVia(via: Via) {
         this.interactive_items.push(
@@ -266,15 +353,19 @@ export class BoardBBoxVisitor extends BoardVisitorBase {
         return true;
     }
     protected override visitZone(zone: Zone) {
-        this.interactive_items.push(
-            new BoxInteractiveItem(
-                zone.bbox,
-                Depth.ZONE,
-                null,
-                zone,
-                new Set(zone.layers),
-            ),
-        );
+        this.interactive_items.push(new ZoneInteractiveItem(zone));
+        // A pour is copper of its net too: its layers belong to the net's
+        // layers even where no track of the net runs.
+        if (zone.net) {
+            const layers = zone.layer_names.filter(is_copper_layer_name);
+            const current = this.#net_info.get(zone.net);
+            if (current) for (const name of layers) current.layers.add(name);
+            else
+                this.#net_info.set(zone.net, {
+                    routed_length: 0,
+                    layers: new Set(layers),
+                });
+        }
         return true;
     }
     protected override visitZoneKeepout(zoneKeepout: ZoneKeepout) {

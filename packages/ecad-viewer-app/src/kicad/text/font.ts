@@ -4,7 +4,7 @@
     Full text available at: https://opensource.org/licenses/MIT
 */
 
-import { Angle, BBox, Matrix3, Vec2 } from "../../base/math";
+import { Angle, BBox, Vec2 } from "../../base/math";
 import { Color, Renderer } from "../../graphics";
 import { Glyph, StrokeGlyph } from "./glyph";
 import { Markup, MarkupNode } from "./markup";
@@ -220,12 +220,15 @@ export abstract class Font {
             style,
         );
 
-        const transform = Matrix3.scaling(0.0001, 0.0001);
-
         const strokes: Vec2[][] = [];
         for (const glyph of glyphs as StrokeGlyph[]) {
             for (const stroke of glyph.strokes) {
-                strokes.push(Array.from(transform.transform_all(stroke)));
+                const scaled: Vec2[] = new Array(stroke.length);
+                for (let i = 0; i < stroke.length; i++) {
+                    const pt = stroke[i]!;
+                    scaled[i] = new Vec2(pt.x * 0.0001, pt.y * 0.0001);
+                }
+                strokes.push(scaled);
             }
         }
 

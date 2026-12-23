@@ -138,7 +138,7 @@ export class Canvas2DRenderer extends Renderer {
         // bridges the two is applied to the context in clear_canvas. Without it
         // the buffer was one CSS pixel per device pixel and the browser
         // upscaled it, blurring the whole schematic on any HiDPI display.
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
         this.#rect_dirty = false;
         const rect = this.canvas.getBoundingClientRect();
@@ -168,7 +168,7 @@ export class Canvas2DRenderer extends Renderer {
         // CSS-pixel coordinates fills the physical-pixel backing store. Layer
         // rendering reads this as its base transform and composes the camera on
         // top, so the whole scene renders at full device resolution.
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
         ctx2d.setTransform();
         ctx2d.scale(dpr, dpr);
 
@@ -239,6 +239,18 @@ export class Canvas2DRenderer extends Renderer {
             0,
             Math.PI * 2,
         );
+        if (circle.inner_radius > 0) {
+            // Wound the other way, so that the fill leaves it out.
+            path.moveTo(circle.center.x + circle.inner_radius, circle.center.y);
+            path.arc(
+                circle.center.x,
+                circle.center.y,
+                circle.inner_radius,
+                0,
+                Math.PI * 2,
+                true,
+            );
+        }
 
         this.#active_layer!.commands.push(
             new DrawCommand(path, css_color, null, 0),

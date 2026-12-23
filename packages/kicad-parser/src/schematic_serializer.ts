@@ -636,6 +636,20 @@ function serializeHierarchicalLabel(label: S.I_HierarchicalLabel): string {
     return result;
 }
 
+function serializeDirectiveLabel(label: S.I_DirectiveLabel): string {
+    let result = `(netclass_flag "${escapeString(label.text)}"`;
+    if (label.length !== undefined) result += ` (length ${label.length})`;
+    result += ` (shape ${label.shape}) ${serializeAt(label.at, 0, true)}`;
+    result += serializeFlag("fields_autoplaced", label.fields_autoplaced);
+    result += ` ${serializeEffects(label.effects)}`;
+    if (label.uuid) result += ` (uuid "${escapeString(label.uuid)}")`;
+    for (const property of label.properties ?? []) {
+        result += ` ${serializeProperty(property)}`;
+    }
+    result += ")";
+    return result;
+}
+
 export function serializePinInstance(pin: S.I_PinInstance): string {
     let result = "(pin ";
     // Check if the pin number is a pin type (like power_in) that shouldn't be quoted
@@ -842,7 +856,10 @@ export function serializeSchematicSymbol(
  * on_board, in_pos_files, fields). Only defined booleans are written, so an
  * absent-in-the-file token stays absent after a round trip.
  */
-function serializeVariants(variants: S.I_SchematicVariant[] | undefined, level: number): string {
+function serializeVariants(
+    variants: S.I_SchematicVariant[] | undefined,
+    level: number,
+): string {
     if (!variants || variants.length === 0) return "";
     const indent = indentString(level);
     const inner = indentString(level + 1);
@@ -851,9 +868,16 @@ function serializeVariants(variants: S.I_SchematicVariant[] | undefined, level: 
         result += `${indent}(variant
 ${inner}(name "${escapeString(variant.name)}")
 `;
-        for (const token of ["dnp", "exclude_from_sim", "in_bom", "on_board", "in_pos_files"] as const) {
+        for (const token of [
+            "dnp",
+            "exclude_from_sim",
+            "in_bom",
+            "on_board",
+            "in_pos_files",
+        ] as const) {
             const value = variant[token];
-            if (value !== undefined) result += `${inner}(${token} ${value ? "yes" : "no"})
+            if (value !== undefined)
+                result += `${inner}(${token} ${value ? "yes" : "no"})
 `;
         }
         for (const field of variant.fields ?? []) {
@@ -1129,6 +1153,9 @@ export function serializeSchematic(schematic: S.I_KicadSch): string {
         for (const label of schematic.hierarchical_labels) {
             result += `${indentString(indent)}${serializeHierarchicalLabel(label)}\n`;
         }
+    }
+    for (const label of schematic.directive_labels ?? []) {
+        result += `${indentString(indent)}${serializeDirectiveLabel(label)}\n`;
     }
     if (schematic.symbols && schematic.symbols.length > 0) {
         for (const symbol of schematic.symbols) {
