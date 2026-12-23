@@ -33,9 +33,8 @@ The WebAssembly triangulator is committed prebuilt
 
 ## Testing
 
-There is no CI on pull requests. The only workflow in `.github/workflows/`
-publishes Docker images (see below). The local suites are the merge gate: run
-them before you ask for review and say in the PR what you ran.
+There is no CI. The local suites are the merge gate: run them before you ask
+for review and say in the PR what you ran.
 
 ```bash
 # Parser: Jest
@@ -74,23 +73,12 @@ Keep commits focused and write the reason for a change in the commit body.
 Performance changes should state the board, the method and the before and
 after numbers, as the existing perf commits do.
 
-## Releases and publishing
+## Releases
 
-`.github/workflows/publish.yml` is inherited from upstream and has not been
-adapted to this fork. It runs when a GitHub release is published (or by manual
-dispatch), and:
+A release is a merge of `dev` into `main`, tagged `vX.Y.Z` from `v3.0.0` on,
+with the three built bundles attached. The upstream tags (`2.1.10` and earlier,
+without the `v`) remain in the history but do not mark fork releases.
 
-- looks up the latest release tag of `Huaqiu-Electronics/ecad-viewer`, not of
-  this repo;
-- builds the root `Dockerfile`, which clones `Huaqiu-Electronics/ecad-viewer`
-  rather than using this checkout;
-- pushes to `ghcr.io/Huaqiu-Electronics/ecad-viewer-service` and an Aliyun
-  registry, using secrets (`Huaqiu_Electronics_TOKEN`,
-  `ALIYUNCS_DOCKER_PASSWORD`) that this fork does not have.
-
-It has never run in this fork. Do not rely on it to ship anything.
-
-The fork's real delivery path is the Prism rebuild described in
-[prism-integration.md](prism-integration.md): Prism builds from a pinned commit
-of this repo and commits the bundles. The upstream release tags (`2.1.x` and
-earlier) remain in the history but do not mark fork releases.
+A release does not reach Prism by itself. Prism builds from a commit of this
+repo and commits the bundles, as described in
+[prism-integration.md](prism-integration.md).
