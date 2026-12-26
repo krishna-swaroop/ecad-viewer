@@ -333,6 +333,8 @@ export class NetLabelLayers {
 
     #build_candidates(): void {
         this.#built = true;
+        // The layers free what they show, but not what is still being made.
+        this.layer_set.own({ dispose: () => this.#drop_rebuild() });
         this.#layers = Array.from(this.layer_set.netname_layers()).filter(
             (layer) => layer !== undefined,
         );

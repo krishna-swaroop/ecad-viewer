@@ -35,6 +35,7 @@ import {
 import { triangulate } from "./triangulate";
 import {
     build_ranges,
+    cull_pills,
     cull_segments,
     cull_stats,
     cull_triangles,
@@ -219,8 +220,9 @@ export class PillSet implements IDisposable {
         return starts;
     }
 
-    /** Pills already in this set's own format. */
+    /** Pills already in this set's own format. Puts them in another order. */
     set_words(floats: Float32Array, count: number) {
+        this.ranges = cull_pills(floats, count, PillSet.#words) ?? undefined;
         this.#upload(floats, count);
     }
 
@@ -972,6 +974,7 @@ export class PrimitiveSet implements IDisposable {
             this.#fills.some(({ set }) => set.ranges) ||
             this.#line_set?.ranges ||
             this.#circle_set?.ranges ||
+            this.#pill_set?.ranges ||
             edges.some(({ set }) => set.ranges);
         const view = culled ? view_box(matrix.inverse()) : undefined;
 

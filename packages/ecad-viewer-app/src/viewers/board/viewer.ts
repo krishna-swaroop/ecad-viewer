@@ -218,6 +218,11 @@ export class BoardViewer extends DocumentViewer<
         if (!complete) this.draw();
     }
 
+    /** The next frame, now: net labels may still be catching up. */
+    public redraw(): void {
+        super.draw_now();
+    }
+
     /** One frame on its own, so with every label it should have. */
     public override draw_now(): void {
         if (this.viewport) this.#update_net_labels();

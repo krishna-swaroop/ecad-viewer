@@ -23,7 +23,8 @@ export interface BoardViewHost {
     readonly layers: ViewLayerSet;
     readonly active: boolean;
     render_layers(camera: Matrix3): void;
-    draw_now(): void;
+    /** Draw a frame at once, as the next one would be. */
+    redraw(): void;
 }
 
 /** An inset's own labels (a NetLabelLayers fork). */
@@ -179,7 +180,7 @@ export function render_board_view(
     // The corner of the main frame now holds the inset. A visible board must
     // be restored in this same task, before the browser presents it; a
     // hidden one redraws when it is reactivated (Viewer.set_active).
-    if (host.active && source.clientWidth > 0) host.draw_now();
+    if (host.active && source.clientWidth > 0) host.redraw();
 
     board_view_stats.frames += 1;
     board_view_stats.ms += performance.now() - t0;

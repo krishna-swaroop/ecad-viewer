@@ -9,7 +9,7 @@
 import { expect } from "@esm-bundle/chai";
 import { BoardParser } from "kicad-parser";
 
-import { Angle, BBox, Vec2 } from "../src/base/math";
+import { Angle, BBox, Matrix3, Vec2 } from "../src/base/math";
 import { NullRenderer } from "../src/graphics/null-renderer";
 import { KicadPCB } from "../src/kicad";
 import * as board_items from "../src/kicad/board";
@@ -43,6 +43,7 @@ import {
     via_label_min_zoom,
 } from "../src/viewers/board/net-label-painter";
 import { NetLabelLayers } from "../src/viewers/board/net-label-layers";
+import { render_board_view } from "../src/viewers/board/board-view";
 import { BoardViewer } from "../src/viewers/board/viewer";
 import type { Polyline } from "../src/graphics/shapes";
 
@@ -789,6 +790,100 @@ suite("net labels: viewer integration", () => {
             labels.options = { ...labels.options, trackNetNames: false };
             expect(labels.update(0)).to.equal(true);
             expect(layer_count()).to.be.at.most(count);
+        } finally {
+            viewer.dispose();
+            canvas.remove();
+        }
+    });
+
+    /** Run `fn` with a clock that a step of any work moves on by 10 ms. */
+    async function with_slow_clock(fn: () => Promise<void>) {
+        const { now } = performance;
+        let time = now.call(performance);
+        performance.now = () => (time += 10);
+        try {
+            await fn();
+        } finally {
+            performance.now = now;
+        }
+    }
+
+    const next_frame = () => new Promise((done) => requestAnimationFrame(done));
+
+    /** A viewer at rest whose pad labels are out of date by one zoom. */
+    async function zoomed_viewer(canvas: HTMLCanvasElement) {
+        const viewer = await viewer_on(canvas);
+        viewer.viewport.camera.zoom = 20;
+        viewer.viewport.camera.center = new Vec2(25, 10);
+        viewer.draw_now();
+        viewer.viewport.camera.zoom = 60;
+        return viewer;
+    }
+
+    test("frames follow each other until the labels are complete", async () => {
+        const canvas = document.createElement("canvas");
+        canvas.style.cssText = "width:800px;height:600px";
+        document.body.append(canvas);
+        const viewer = await zoomed_viewer(canvas);
+        try {
+            expect(drawn(viewer)).to.not.include(LayerNames.via_netnames);
+            await with_slow_clock(async () => {
+                viewer.draw();
+                let frames = 0;
+                do {
+                    await next_frame();
+                    expect(++frames).to.be.lessThan(200);
+                } while (!drawn(viewer).includes(LayerNames.via_netnames));
+                expect(frames).to.be.greaterThan(2);
+            });
+        } finally {
+            viewer.dispose();
+            canvas.remove();
+        }
+    });
+
+    test("an open inset does not hurry the main view's labels", async () => {
+        const canvas = document.createElement("canvas");
+        canvas.style.cssText = "width:800px;height:600px";
+        const inset = document.createElement("canvas");
+        inset.style.cssText = "width:200px;height:150px";
+        document.body.append(canvas, inset);
+        const viewer = await zoomed_viewer(canvas);
+        try {
+            await with_slow_clock(async () => {
+                render_board_view(viewer, inset, () => Matrix3.scaling(10, 10));
+                expect(drawn(viewer)).to.not.include(LayerNames.via_netnames);
+            });
+        } finally {
+            viewer.dispose();
+            canvas.remove();
+            inset.remove();
+        }
+    });
+
+    test("a scene replaced while its labels catch up leaves none behind", async () => {
+        const canvas = document.createElement("canvas");
+        canvas.style.cssText = "width:800px;height:600px";
+        document.body.append(canvas);
+        const viewer = await zoomed_viewer(canvas);
+        try {
+            const label_graphics = () =>
+                Array.from(viewer.renderer.layers).filter((l) =>
+                    /NetNames/.test(l.name),
+                ).length;
+            await with_slow_clock(async () => {
+                // Stop at the first label layer that is made but not shown.
+                const shown = label_graphics();
+                viewer.redraw();
+                for (let i = 0; label_graphics() === shown; i++) {
+                    expect(i).to.be.lessThan(200);
+                    viewer.redraw();
+                }
+            });
+            expect(drawn(viewer)).to.not.include(LayerNames.via_netnames);
+            viewer.set_variant("Alt");
+            viewer.draw_now();
+            expect(label_graphics()).to.equal(drawn(viewer).length);
         } finally {
             viewer.dispose();
             canvas.remove();

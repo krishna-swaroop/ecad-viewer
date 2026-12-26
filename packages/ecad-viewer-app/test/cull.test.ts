@@ -7,6 +7,7 @@ import { BoardParser } from "kicad-parser";
 import { BBox, Matrix3 } from "../src/base/math";
 import {
     build_ranges,
+    cull_pills,
     cull_segments,
     cull_settings,
     cull_stats,
@@ -45,6 +46,39 @@ suite("cull: segments", () => {
         for (let i = 0; i < n; i++) {
             const [x, y] = [segments[i * 4]!, segments[i * 4 + 1]!];
             if (colors[i] !== y * 200 + x) throw new Error(`segment ${i}`);
+        }
+    });
+});
+
+suite("cull: pills", () => {
+    test("reordering keeps each pill whole, within its range", () => {
+        const n = 20_000;
+        const words = 7;
+        // Room for more, as a growing buffer has.
+        const floats = new Float32Array((n + 100) * words);
+        const bits = new Uint32Array(floats.buffer);
+        for (let i = 0; i < n; i++) {
+            const x = (i * 37) % 200;
+            const y = Math.floor(i / 200);
+            floats.set([x, y, x + 1, y, 0.5, 0.25], i * words);
+            // Not a float: a colour whose bits are a NaN.
+            bits[i * words + 6] = 0xff800000 + y * 200 + x;
+        }
+        const ranges = cull_pills(floats, n, words)!;
+        expect(ranges.reduce((sum, r) => sum + r.count, 0)).to.equal(n);
+        for (const r of ranges) {
+            for (let i = r.first; i < r.first + r.count; i++) {
+                const [x, y, x2, , radius] = floats.subarray(i * words);
+                if (
+                    bits[i * words + 6] !== 0xff800000 + y! * 200 + x! ||
+                    radius !== 0.5 ||
+                    x! - 0.5 < r.x0 ||
+                    x2! + 0.5 > r.x1 ||
+                    y! - 0.5 < r.y0 ||
+                    y! + 0.5 > r.y1
+                )
+                    throw new Error(`pill ${i}`);
+            }
         }
     });
 });
