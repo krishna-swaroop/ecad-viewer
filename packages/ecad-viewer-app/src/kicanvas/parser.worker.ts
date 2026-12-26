@@ -1,5 +1,5 @@
 import { expose, transfer } from "comlink";
-import { BoardParser, SchematicParser, split_board_bytes } from "kicad-parser";
+import { BoardParser, SchematicParser, type BoardChunk } from "kicad-parser";
 import {
     triangulate_flat,
     triangulation_ready,
@@ -17,60 +17,55 @@ function has_cjk(content: string): boolean {
     return CJK.test(content);
 }
 
+/** One parsed piece of a board. */
+export type ChunkResult = { chunk: BoardChunk; has_cjk: boolean };
+
+/** The packed coordinates in a parsed board, which need not be copied. */
+function coordinate_buffers(pod: any): ArrayBuffer[] {
+    const buffers = new Set<ArrayBuffer>();
+    const collect = (zones: any[] | undefined) => {
+        for (const zone of zones ?? []) {
+            for (const fill of zone?.filled_polygons ?? []) {
+                const coords = fill?.coords;
+                if (
+                    coords instanceof Float64Array &&
+                    coords.buffer instanceof ArrayBuffer
+                ) {
+                    buffers.add(coords.buffer);
+                }
+            }
+        }
+    };
+    collect(pod.zones);
+    for (const footprint of pod.footprints ?? []) collect(footprint?.zones);
+    return [...buffers];
+}
+
 export class ParserWorker {
     set_perf_log(enabled: boolean) {
         (globalThis as any).__ECAD_PERF_LOG__ = !!enabled;
     }
 
-    parse_board(buf: ArrayBuffer): ParseResult {
-        const content = new TextDecoder().decode(buf);
+    parse_board(content: string): ParseResult {
         const pod = new BoardParser().parse(content);
-        const result: ParseResult = {
-            pod,
-            has_cjk: has_cjk(content),
-        };
-        const buffers: ArrayBuffer[] = [];
-        const seen = new Set<ArrayBuffer>();
-        const collect_zones = (zones: any[] | undefined) => {
-            if (!zones) return;
-            for (const zone of zones) {
-                const fills = zone?.filled_polygons;
-                if (!fills) continue;
-                for (const fill of fills) {
-                    const c = fill?.coords;
-                    if (
-                        c instanceof Float64Array &&
-                        c.buffer instanceof ArrayBuffer &&
-                        !seen.has(c.buffer)
-                    ) {
-                        seen.add(c.buffer);
-                        buffers.push(c.buffer);
-                    }
-                }
-            }
-        };
-        collect_zones(pod.zones);
-        if (pod.footprints) {
-            for (const fp of pod.footprints) {
-                collect_zones(fp?.zones);
-            }
-        }
-        return buffers.length ? transfer(result, buffers) : result;
+        return transfer(
+            { pod, has_cjk: has_cjk(content) },
+            coordinate_buffers(pod),
+        );
     }
 
     /**
-     * Split a board into `k` self-contained board sources for parallel
-     * parsing (see kicad-parser's board_split.ts). Runs here rather than on
-     * the main thread because it is a full pass over the file. The chunks
-     * are transferred back, not copied.
+     * Parse one piece of a large board (see kicad-parser's board_split.ts),
+     * several of them in parallel. Null when the board was cut in the wrong
+     * place.
      */
-    split_board(buf: ArrayBuffer, k: number) {
-        const chunks = split_board_bytes(new Uint8Array(buf), k).map((c) =>
-            c.byteOffset === 0 && c.byteLength === c.buffer.byteLength
-                ? (c.buffer as ArrayBuffer)
-                : (c.slice().buffer as ArrayBuffer),
+    parse_board_chunk(content: string, first: boolean): ChunkResult | null {
+        const chunk = new BoardParser().parseChunk(content, first);
+        if (!chunk) return null;
+        return transfer(
+            { chunk, has_cjk: has_cjk(content) },
+            coordinate_buffers(chunk.pod),
         );
-        return transfer(chunks, chunks);
     }
 
     /**
@@ -103,8 +98,7 @@ export class ParserWorker {
         );
     }
 
-    parse_schematic(buf: ArrayBuffer): ParseResult {
-        const content = new TextDecoder().decode(buf);
+    parse_schematic(content: string): ParseResult {
         return {
             pod: new SchematicParser().parse(content),
             has_cjk: has_cjk(content),

@@ -1,12 +1,15 @@
 import type { ZoneOutline } from "../kicad/zone-outline";
 import type { CullRange } from "../graphics/webgl/cull";
 import * as Comlink from "comlink";
-import type { ParseResult } from "./parser.worker";
+import type { ChunkResult, ParseResult } from "./parser.worker";
 
 type ParserAPI = {
     set_perf_log(enabled: boolean): Promise<void> | void;
-    parse_board(buffer: ArrayBuffer): Promise<ParseResult>;
-    split_board(buffer: ArrayBuffer, k: number): Promise<ArrayBuffer[]>;
+    parse_board(content: string): Promise<ParseResult>;
+    parse_board_chunk(
+        content: string,
+        first: boolean,
+    ): Promise<ChunkResult | null>;
     prepare_fills(rings: Float64Array[]): Promise<
         {
             triangles: Float32Array;
@@ -14,7 +17,7 @@ type ParserAPI = {
             outline: ZoneOutline;
         }[]
     >;
-    parse_schematic(buffer: ArrayBuffer): Promise<ParseResult>;
+    parse_schematic(content: string): Promise<ParseResult>;
 };
 
 export class WorkerPool {
