@@ -25,6 +25,9 @@ export class FootprintPainter extends BoardItemPainter {
         Map<string, unknown[]>
     >();
 
+    /** Where each footprint is: it is painted once per layer it is on. */
+    #matrices = new WeakMap<board_items.Footprint, Matrix3>();
+
     #bucket_items(fp: board_items.Footprint): Map<string, unknown[]> {
         let buckets = this.#items_by_layer.get(fp);
         if (buckets) return buckets;
@@ -72,10 +75,14 @@ export class FootprintPainter extends BoardItemPainter {
             : this.#bucket_items(fp).get(layer.name);
         if (!items) return;
 
-        const matrix = Matrix3.translation(
-            fp.at.position.x,
-            fp.at.position.y,
-        ).rotate_self(Angle.deg_to_rad(fp.at.rotation));
+        let matrix = this.#matrices.get(fp);
+        if (!matrix) {
+            matrix = Matrix3.translation(
+                fp.at.position.x,
+                fp.at.position.y,
+            ).rotate_self(Angle.deg_to_rad(fp.at.rotation));
+            this.#matrices.set(fp, matrix);
+        }
 
         this.gfx.state.push();
         this.gfx.state.multiply(matrix);

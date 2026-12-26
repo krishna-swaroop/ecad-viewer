@@ -248,7 +248,11 @@ export abstract class KCViewerAppElement<
     override async load(src: KicadAssert) {
         this.#wanted = src;
         await this.viewerReady;
-        if (src instanceof KicadPCB) await src.prepared;
+        if (src instanceof KicadPCB) {
+            // The zone fills are still being made in workers.
+            (this.viewer as { prepare?(src: KicadPCB): void }).prepare?.(src);
+            await src.prepared;
+        }
         // Another one was asked for while this one was being prepared.
         if (this.#wanted !== src) return;
         const documentViewer = this.viewer as Viewer & {
