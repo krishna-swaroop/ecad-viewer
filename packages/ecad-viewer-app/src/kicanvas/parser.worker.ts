@@ -52,13 +52,15 @@ function coordinate_buffers(pod: any): ArrayBuffer[] {
     return [...buffers];
 }
 
+const board_parser = new BoardParser({ defer_hidden_properties: true });
+
 export class ParserWorker {
     set_perf_log(enabled: boolean) {
         (globalThis as any).__ECAD_PERF_LOG__ = !!enabled;
     }
 
     parse_board(content: string): ParseResult {
-        const pod = new BoardParser().parse(content);
+        const pod = board_parser.parse(content);
         return transfer(
             { pod, has_cjk: has_cjk(content) },
             coordinate_buffers(pod),
@@ -71,7 +73,7 @@ export class ParserWorker {
      * place.
      */
     parse_board_chunk(content: string, first: boolean): ChunkResult | null {
-        const chunk = new BoardParser().parseChunk(content, first);
+        const chunk = board_parser.parseChunk(content, first);
         if (!chunk) return null;
         return transfer(
             { chunk, has_cjk: has_cjk(content) },

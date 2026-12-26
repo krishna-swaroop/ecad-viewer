@@ -120,4 +120,28 @@ suite("footprint property text", () => {
             ),
         ).to.equal(undefined);
     });
+
+    test("hidden fields left as text by the parser are there when read", () => {
+        const parse = (defer_hidden_properties: boolean) =>
+            new KicadPCB(
+                "fields.kicad_pcb",
+                new BoardParser({ defer_hidden_properties }).parse(
+                    BOARD.replace('"F.SilkS")', '"F.SilkS") (hide yes)'),
+                ) as never,
+            ).footprints[0]!;
+        const [fp, whole] = [parse(true), parse(false)];
+        expect(fp.reference).to.equal("R78");
+        expect(fp.value).to.equal("47k");
+        expect([...fp.drawn_items()].length).to.equal(2);
+
+        expect(fp.property_text("MPN", null)).to.equal("RC0805FR-0747KL");
+        expect(fp.effective_properties(null)).to.deep.equal(
+            whole.effective_properties(null),
+        );
+        const fields = (f: typeof fp) =>
+            f.properties_kicad_8.map((p) => [p.name, p.uuid, p.parent === f]);
+        expect(fields(fp)).to.deep.equal(fields(whole));
+        expect([...fp.items()].length).to.equal(4);
+        expect([...fp.drawn_items()].length).to.equal(2);
+    });
 });

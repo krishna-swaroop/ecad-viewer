@@ -32,7 +32,7 @@ export class FootprintPainter extends BoardItemPainter {
         let buckets = this.#items_by_layer.get(fp);
         if (buckets) return buckets;
         buckets = new Map();
-        for (const item of fp.items()) {
+        for (const item of fp.drawn_items()) {
             const item_layers = this.view_painter.layers_for(item);
             for (const layer_name of item_layers) {
                 let list = buckets.get(layer_name);
@@ -71,7 +71,7 @@ export class FootprintPainter extends BoardItemPainter {
         }
 
         const items = BoardItemPainter.is_interactive_layer(layer.name)
-            ? fp.items()
+            ? fp.drawn_items()
             : this.#bucket_items(fp).get(layer.name);
         if (!items) return;
 
