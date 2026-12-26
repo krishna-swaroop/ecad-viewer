@@ -24,14 +24,19 @@ import {
     type BoardNode,
 } from "./board";
 
+/** The method that visits each class of node. */
+const METHOD_NAMES = new Map<unknown, string>();
+
 export class BoardVisitorBase {
     public visit(board_node: BoardNode) {
-        // @ts-expect-error 7053
-        if (typeof this[`visit${board_node.constructor.name}`] === "function") {
-            // @ts-expect-error 7053
-            if (!this[`visit${board_node.constructor.name}`](board_node))
-                return false;
+        let name = METHOD_NAMES.get(board_node.constructor);
+        if (!name) {
+            name = `visit${board_node.constructor.name}`;
+            METHOD_NAMES.set(board_node.constructor, name);
         }
+        const method = (this as Record<string, unknown>)[name];
+        if (typeof method === "function" && !method.call(this, board_node))
+            return false;
 
         if (board_node.getChildren)
             for (const c of board_node.getChildren())

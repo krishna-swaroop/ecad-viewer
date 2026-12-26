@@ -95,6 +95,9 @@ const both_sides: Record<PasteMaskRole, LayerNames[]> = {
 export class PadPainter extends BoardItemPainter {
     classes = [board_items.Pad];
 
+    /** Where each pad is in its footprint: it is painted once per layer. */
+    #matrices = new WeakMap<board_items.Pad, Matrix3>();
+
     layers_for(pad: board_items.Pad): string[] {
         // TODO: Port KiCAD's logic over.
         const layers: string[] = [];
@@ -165,12 +168,16 @@ export class PadPainter extends BoardItemPainter {
             if (is_copper(own)) color = pad_color(color);
         }
 
-        const position_mat = Matrix3.translation(
-            pad.at.position.x,
-            pad.at.position.y,
-        );
-        position_mat.rotate_self(-Angle.deg_to_rad(pad.parent.at.rotation));
-        position_mat.rotate_self(Angle.deg_to_rad(pad.at.rotation));
+        let position_mat = this.#matrices.get(pad);
+        if (!position_mat) {
+            position_mat = Matrix3.translation(
+                pad.at.position.x,
+                pad.at.position.y,
+            )
+                .rotate_self(-Angle.deg_to_rad(pad.parent.at.rotation))
+                .rotate_self(Angle.deg_to_rad(pad.at.rotation));
+            this.#matrices.set(pad, position_mat);
+        }
 
         this.gfx.state.push();
         this.gfx.state.multiply(position_mat);
@@ -219,9 +226,8 @@ export class PadPainter extends BoardItemPainter {
             }
 
             if (pad.drill?.offset) {
-                this.gfx.state.matrix.translate_self(
-                    pad.drill.offset.x,
-                    pad.drill.offset.y,
+                this.gfx.state.multiply(
+                    Matrix3.translation(pad.drill.offset.x, pad.drill.offset.y),
                 );
             }
 
