@@ -103,6 +103,9 @@ export function pick_item(
 
 export type { BoardDiffSelectionEntry } from "./diff-layers";
 
+/** Time a frame may spend on net labels that follow the camera. */
+const NET_LABEL_BUDGET_MS = 4;
+
 export class BoardViewer extends DocumentViewer<
     board_items.KicadPCB,
     BoardPainter,
@@ -198,12 +201,32 @@ export class BoardViewer extends DocumentViewer<
             return;
         }
         this.#apply_color_mode();
-        const labels = this.#net_labels_for_current_scene();
-        if (labels) {
-            labels.options = this.#net_label_options;
-            labels.update();
-        }
         super.draw();
+    }
+
+    /** Bring the net labels up to date; see NetLabelLayers.update. */
+    #update_net_labels(budget?: number): boolean {
+        const labels = this.#net_labels_for_current_scene();
+        if (!labels) return true;
+        labels.options = this.#net_label_options;
+        return labels.update(budget);
+    }
+
+    protected override on_draw(): void {
+        const complete = this.#update_net_labels(NET_LABEL_BUDGET_MS);
+        super.on_draw();
+        if (!complete) this.draw();
+    }
+
+    /** The next frame, now: net labels may still be catching up. */
+    public redraw(): void {
+        super.draw_now();
+    }
+
+    /** One frame on its own, so with every label it should have. */
+    public override draw_now(): void {
+        if (this.viewport) this.#update_net_labels();
+        super.draw_now();
     }
 
     /**

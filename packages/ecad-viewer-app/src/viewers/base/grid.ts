@@ -102,15 +102,15 @@ export class Grid {
         this.gfx.start_layer(this.layer.name);
 
         // Grid dots
+        const xs: number[] = [];
         for (let grid_x = grid_start_x; grid_x <= grid_end_x; grid_x += 1) {
-            for (let grid_y = grid_start_y; grid_y <= grid_end_y; grid_y += 1) {
-                const pos = new Vec2(
-                    grid_x * lod.spacing + this.origin.x,
-                    grid_y * lod.spacing + this.origin.y,
-                );
-                this.gfx.circle(pos, lod.radius, this.color);
-            }
+            xs.push(grid_x * lod.spacing + this.origin.x);
         }
+        const ys: number[] = [];
+        for (let grid_y = grid_start_y; grid_y <= grid_end_y; grid_y += 1) {
+            ys.push(grid_y * lod.spacing + this.origin.y);
+        }
+        this.gfx.dots(xs, ys, lod.radius, this.color);
 
         // Origin circle and cross
         if (this.origin.x != 0 && this.origin.y != 0) {

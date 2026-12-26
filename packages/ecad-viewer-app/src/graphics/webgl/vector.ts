@@ -35,6 +35,7 @@ import {
 import { triangulate } from "./triangulate";
 import {
     build_ranges,
+    cull_pills,
     cull_segments,
     cull_stats,
     cull_triangles,
@@ -219,6 +220,12 @@ export class PillSet implements IDisposable {
         return starts;
     }
 
+    /** Pills already in this set's own format. Puts them in another order. */
+    set_words(floats: Float32Array, count: number) {
+        this.ranges = cull_pills(floats, count, PillSet.#words) ?? undefined;
+        this.#upload(floats, count);
+    }
+
     /**
      * Segments (x1, y1, x2, y2) with a packed colour each, stroked `width` CSS
      * pixels wide.
@@ -294,6 +301,83 @@ export class PillSet implements IDisposable {
             at + 24,
         );
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    }
+}
+
+/** Strokes and dots, written as they come in the format a PillSet uploads. */
+class PillWriter {
+    static readonly words = PillSet.stride / 4;
+
+    floats = new Float32Array(1024 * PillWriter.words);
+    #colors = new Uint32Array(this.floats.buffer);
+    count = 0;
+
+    /** Make room for `more` pills. */
+    #reserve(more: number) {
+        const needed = (this.count + more) * PillWriter.words;
+        if (needed <= this.floats.length) return;
+        const grown = new Float32Array(needed * 2);
+        grown.set(this.floats);
+        this.floats = grown;
+        this.#colors = new Uint32Array(grown.buffer);
+    }
+
+    #push(
+        ax: number,
+        ay: number,
+        bx: number,
+        by: number,
+        radius: number,
+        packed: number,
+    ) {
+        const { floats } = this;
+        const o = this.count * PillWriter.words;
+        floats[o] = ax;
+        floats[o + 1] = ay;
+        floats[o + 2] = bx;
+        floats[o + 3] = by;
+        floats[o + 4] = radius;
+        floats[o + 5] = 0;
+        this.#colors[o + 6] = packed;
+        this.count += 1;
+    }
+
+    /** Polylines, moved by (dx, dy). */
+    strokes(
+        lines: Vec2[][],
+        dx: number,
+        dy: number,
+        width: number,
+        color: Color,
+    ) {
+        let segments = 0;
+        for (const points of lines) segments += points.length;
+        this.#reserve(segments);
+        const packed = pack_color(color);
+        for (const points of lines) {
+            for (let i = 1; i < points.length; i++) {
+                const a = points[i - 1]!;
+                const b = points[i]!;
+                if (a.x === b.x && a.y === b.y) continue;
+                this.#push(
+                    a.x + dx,
+                    a.y + dy,
+                    b.x + dx,
+                    b.y + dy,
+                    width / 2,
+                    packed,
+                );
+            }
+        }
+    }
+
+    /** A disc at every crossing of the columns `xs` and the rows `ys`. */
+    dots(xs: number[], ys: number[], radius: number, color: Color) {
+        this.#reserve(xs.length * ys.length);
+        const packed = pack_color(color);
+        for (const x of xs) {
+            for (const y of ys) this.#push(x, y, x, y, radius, packed);
+        }
     }
 }
 
@@ -685,11 +769,13 @@ export class PrimitiveSet implements IDisposable {
     #polygons: Polygon[] = [];
     #circles: Circle[] = [];
     #lines: Polyline[] = [];
+    #pills?: PillWriter;
     #outlines: Outline[] = [];
 
     #fills: Part<PolygonSet>[] = [];
     #circle_set?: PillSet;
     #line_set?: PillSet;
+    #pill_set?: PillSet;
     #edges: Part<OutlineSet>[] = [];
 
     /**
@@ -714,6 +800,7 @@ export class PrimitiveSet implements IDisposable {
         this.#edges = [];
         this.#circle_set?.dispose();
         this.#line_set?.dispose();
+        this.#pill_set?.dispose();
     }
 
     /**
@@ -724,6 +811,8 @@ export class PrimitiveSet implements IDisposable {
 
         this.#circle_set = undefined;
         this.#line_set = undefined;
+        this.#pill_set = undefined;
+        this.#pills = undefined;
 
         this.#polygons = [];
         this.#circles = [];
@@ -750,6 +839,24 @@ export class PrimitiveSet implements IDisposable {
      */
     add_line(line: Polyline) {
         this.#lines.push(line);
+    }
+
+    /** Collect the strokes of text, moved by (dx, dy). */
+    add_strokes(
+        lines: Vec2[][],
+        dx: number,
+        dy: number,
+        width: number,
+        color: Color,
+    ) {
+        this.#pills ??= new PillWriter();
+        this.#pills.strokes(lines, dx, dy, width, color);
+    }
+
+    /** Collect a disc at every crossing of `xs` and `ys`. */
+    add_dots(xs: number[], ys: number[], radius: number, color: Color) {
+        this.#pills ??= new PillWriter();
+        this.#pills.dots(xs, ys, radius, color);
     }
 
     /**
@@ -796,6 +903,11 @@ export class PrimitiveSet implements IDisposable {
             if (plan) this.#line_set.ranges = build_ranges(plan, starts);
             this.#lines = undefined!;
         }
+        if (this.#pills?.count) {
+            this.#pill_set = new PillSet(this.gl, pill_shader);
+            this.#pill_set.set_words(this.#pills.floats, this.#pills.count);
+            this.#pills = undefined;
+        }
         if (this.#circles.length) {
             this.#circle_set = new PillSet(this.gl, pill_shader);
             const plan = plan_cells(this.#circles, circle_box);
@@ -826,6 +938,7 @@ export class PrimitiveSet implements IDisposable {
         return (
             this.#fills.reduce((sum, { set }) => sum + set.vertex_count, 0) +
             (this.#line_set?.count ?? 0) * 4 +
+            (this.#pill_set?.count ?? 0) * 4 +
             (this.#circle_set?.count ?? 0) * 4 +
             this.#edges.reduce((sum, { set }) => sum + set.count, 0) * 4
         );
@@ -861,6 +974,7 @@ export class PrimitiveSet implements IDisposable {
             this.#fills.some(({ set }) => set.ranges) ||
             this.#line_set?.ranges ||
             this.#circle_set?.ranges ||
+            this.#pill_set?.ranges ||
             edges.some(({ set }) => set.ranges);
         const view = culled ? view_box(matrix.inverse()) : undefined;
 
@@ -876,7 +990,7 @@ export class PrimitiveSet implements IDisposable {
             }
         }
 
-        const pills = [this.#circle_set, this.#line_set]
+        const pills = [this.#circle_set, this.#line_set, this.#pill_set]
             .filter((s) => !!s)
             .map((set) => ({ set, color: undefined }));
         if (!pills.length && !edges.length) return;

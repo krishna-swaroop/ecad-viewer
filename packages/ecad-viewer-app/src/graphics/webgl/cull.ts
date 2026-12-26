@@ -242,6 +242,42 @@ export function cull_segments(
 }
 
 /**
+ * The same for `count` pills of `words` words each, of which the first four
+ * are the ends and the fifth the radius. The ranges count pills, and hold
+ * them with their radius.
+ */
+export function cull_pills(
+    floats: Float32Array,
+    count: number,
+    words: number,
+): CullRange[] | null {
+    if (count < MIN_TRIANGLES) return null;
+    const bits = new Uint32Array(floats.buffer, floats.byteOffset);
+    const rest = words - 4;
+    const ends = new Float32Array(count * 4);
+    const data = new Uint32Array(count * rest);
+    let radius = 0;
+    for (let i = 0, from = 0; i < count; i++, from += words) {
+        for (let k = 0; k < 4; k++) ends[i * 4 + k] = floats[from + k]!;
+        for (let k = 0; k < rest; k++) data[i * rest + k] = bits[from + 4 + k]!;
+        radius = Math.max(radius, floats[from + 4]!);
+    }
+    const ranges = cull_shapes(ends, 2, data, rest, TARGET_PER_CELL);
+    if (!ranges) return null;
+    for (let i = 0, to = 0; i < count; i++, to += words) {
+        for (let k = 0; k < 4; k++) floats[to + k] = ends[i * 4 + k]!;
+        for (let k = 0; k < rest; k++) bits[to + 4 + k] = data[i * rest + k]!;
+    }
+    for (const range of ranges) {
+        range.x0 -= radius;
+        range.y0 -= radius;
+        range.x1 += radius;
+        range.y1 += radius;
+    }
+    return ranges;
+}
+
+/**
  * Reorder shapes of `points` points each, and their `data_stride` colour
  * values each, by the grid cell of their centroid. Ranges count shapes.
  */
@@ -250,6 +286,7 @@ function cull_shapes(
     points: 2 | 3,
     data: Uint32Array | undefined,
     data_stride: number,
+    per_cell = TARGET_TRIANGLES_PER_CELL,
 ): CullRange[] | null {
     const stride = points * 2;
     const shapes = positions.length / stride;
@@ -267,10 +304,7 @@ function cull_shapes(
         if (y > y1) y1 = y;
     }
     if (!(x1 > x0) || !(y1 > y0)) return null;
-    const grid = Math.min(
-        MAX_GRID,
-        Math.ceil(Math.sqrt(shapes / TARGET_TRIANGLES_PER_CELL)),
-    );
+    const grid = Math.min(MAX_GRID, Math.ceil(Math.sqrt(shapes / per_cell)));
     if (grid <= 1) return null;
     const sx = grid / (x1 - x0);
     const sy = grid / (y1 - y0);

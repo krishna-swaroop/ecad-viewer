@@ -8,6 +8,9 @@
     grid: only when the camera leaves the last cached region, the zoom leaves
     the band around the last rebuild, or an option changes. Panning inside
     the region and zooming inside the band cost nothing.
+
+    A rebuild that follows the camera is spread over frames, a few milliseconds
+    in each. Labels are board geometry, so the last ones stay right meanwhile.
 */
 
 import { BBox } from "../../base/math";
@@ -20,17 +23,19 @@ import {
     MIN_GLYPH_PX,
     arc_label_layout,
     display_net_name,
-    draw_label,
+    draw_lines,
     min_glyph_height,
     pad_label_layer,
     pad_label_layout,
     pad_label_min_zoom,
     segment_label_layouts,
+    shape_label,
     track_label_min_zoom,
     via_label_layout,
     via_label_min_zoom,
     type LabelLayout,
     type NetLabelOptions,
+    type PlacedLine,
 } from "./net-label-painter";
 
 type Candidate = {
@@ -86,6 +91,10 @@ export class NetLabelLayers {
     #layers: ViewLayer[] = [];
     #copper_count = 0;
     #built = false;
+
+    /** The rebuild in progress, and the graphics it has made so far. */
+    #rebuild: Generator<void, void, void> | null = null;
+    #made = new Map<ViewLayer, RenderLayer>();
 
     #last_region: BBox | null = null;
     #last_zoom: number | null = null;
@@ -197,6 +206,7 @@ export class NetLabelLayers {
 
     /** Drop every label layer's graphics and force the next update to rebuild. */
     reset(): void {
+        this.#drop_rebuild();
         for (const layer of [...this.#layers, this.#emphasis_layer()])
             this.#set_graphics(layer, undefined);
         this.#last_region = null;
@@ -205,18 +215,39 @@ export class NetLabelLayers {
         this.#last_emphasis = null;
     }
 
+    /** Forget the rebuild in progress. */
+    #drop_rebuild() {
+        this.#rebuild = null;
+        for (const graphics of this.#made.values()) graphics.dispose();
+        this.#made.clear();
+    }
+
+    /** Go on with the rebuild for `budget` ms; true once it is done. */
+    #run_rebuild(budget: number): boolean {
+        const deadline = performance.now() + budget;
+        while (this.#rebuild) {
+            if (this.#rebuild.next().done) this.#rebuild = null;
+            else if (performance.now() >= deadline) return false;
+        }
+        return true;
+    }
+
     /**
      * Bring the label layers up to date with the camera and options. Cheap
      * when nothing relevant changed; call it before every draw.
+     *
+     * With a `budget`, following the camera takes about that many ms at most
+     * and may need more calls: false means that it does. The first labels, and
+     * those for a changed option or highlight, are always complete.
      */
-    update(): void {
+    update(budget = Infinity): boolean {
         if (!this.#built) this.#build_candidates();
 
         const copper_visible = this.layer_set.is_any_copper_layer_visible();
         if (!copper_visible) {
             if (this.#last_copper_visible) this.reset();
             this.#last_copper_visible = false;
-            return;
+            return true;
         }
         this.#last_copper_visible = true;
 
@@ -232,15 +263,24 @@ export class NetLabelLayers {
             this.#last_options.trackNetNames !== options.trackNetNames ||
             this.#last_emphasis !== emphasis;
 
+        // A rebuild runs to its end although the camera has moved on: starting
+        // over each time would show no new labels until the camera stops.
+        if (options_changed) this.#drop_rebuild();
+        else if (!this.#run_rebuild(budget)) return false;
+
+        // With time to spread the work over, start before labels run out.
+        const ahead = budget === Infinity ? 0 : 0.5;
         if (
             this.#last_region &&
             this.#last_zoom !== null &&
             zoom > this.#last_zoom / band &&
             zoom < this.#last_zoom * band &&
-            this.#last_region.contains(viewport) &&
+            this.#last_region.contains(
+                viewport.grow(viewport.w * ahead, viewport.h * ahead),
+            ) &&
             !options_changed
         ) {
-            return;
+            return true;
         }
 
         // Grow the region well beyond the viewport so panning stays inside
@@ -253,7 +293,13 @@ export class NetLabelLayers {
         this.#last_options = { ...options };
         this.#last_emphasis = emphasis;
 
-        this.#repaint(zoom, region, this.#visible_count(zoom), options);
+        this.#rebuild = this.#repaint(
+            zoom,
+            region,
+            this.#visible_count(zoom),
+            this.#last_options,
+        );
+        return this.#run_rebuild(options_changed ? Infinity : budget);
     }
 
     /**
@@ -287,6 +333,8 @@ export class NetLabelLayers {
 
     #build_candidates(): void {
         this.#built = true;
+        // The layers free what they show, but not what is still being made.
+        this.layer_set.own({ dispose: () => this.#drop_rebuild() });
         this.#layers = Array.from(this.layer_set.netname_layers()).filter(
             (layer) => layer !== undefined,
         );
@@ -458,16 +506,18 @@ export class NetLabelLayers {
         }
     }
 
-    #repaint(
+    /** Makes the labels anew. Yields often, and shows them all at the end. */
+    *#repaint(
         zoom: number,
         region: BBox,
         visible_count: number,
         options: NetLabelOptions,
-    ): void {
-        const by_layer = new Map<string, LabelLayout[]>();
-        const emphasized: { layout: LabelLayout; color: Color }[] = [];
+    ): Generator<void, void, void> {
+        const by_layer = new Map<string, PlacedLine[]>();
+        const emphasized: { lines: PlacedLine[]; color: Color }[] = [];
         const nets = this.emphasized_nets;
         for (let i = 0; i < visible_count; i++) {
+            if (i % 32 === 31) yield;
             const candidate = this.#candidates[i]!;
             if (!bbox_intersects(candidate.bbox, region)) continue;
             const layouts = this.#layouts_for(candidate, zoom, region, options);
@@ -477,40 +527,41 @@ export class NetLabelLayers {
                 list = [];
                 by_layer.set(candidate.layer, list);
             }
-            list.push(...layouts);
+            const lines = layouts.flatMap(shape_label);
+            list.push(...lines);
             // The per-layer copy hides with its layer at draw time; the
             // emphasis copy is one layer, so filter hidden copper here.
             if (nets?.has(candidate.net)) {
                 const layer = this.layer_set.by_name(candidate.layer);
                 if (!layer?.visible) continue;
                 const color = this.layer_set.highlighted_label_color(layer);
-                for (const layout of layouts)
-                    emphasized.push({ layout, color });
+                emphasized.push({ lines, color });
             }
         }
 
         for (const layer of this.#layers) {
-            this.#set_graphics(layer, undefined);
-
-            const layouts = by_layer.get(layer.name);
-            if (!layouts || layouts.length === 0) continue;
-
+            const lines = by_layer.get(layer.name);
+            if (!lines) continue;
+            yield;
             this.gfx.start_layer(layer.name);
-            for (const layout of layouts) {
-                draw_label(this.gfx, layout, layer.color);
-            }
-            this.#set_graphics(layer, this.gfx.end_layer());
+            draw_lines(this.gfx, lines, layer.color);
+            this.#made.set(layer, this.gfx.end_layer());
         }
 
         const emphasis = this.#emphasis_layer();
-        this.#set_graphics(emphasis, undefined);
         if (emphasized.length) {
+            yield;
             this.gfx.start_layer(emphasis.name);
-            for (const { layout, color } of emphasized) {
-                draw_label(this.gfx, layout, color);
+            for (const { lines, color } of emphasized) {
+                draw_lines(this.gfx, lines, color);
             }
-            this.#set_graphics(emphasis, this.gfx.end_layer());
+            this.#made.set(emphasis, this.gfx.end_layer());
         }
+
+        for (const layer of [...this.#layers, emphasis]) {
+            this.#set_graphics(layer, this.#made.get(layer));
+        }
+        this.#made.clear();
     }
 
     /** Replace (and free) a layer's label graphics: shared, or this fork's. */

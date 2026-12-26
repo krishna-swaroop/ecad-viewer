@@ -9,7 +9,7 @@
 import { expect } from "@esm-bundle/chai";
 import { BoardParser } from "kicad-parser";
 
-import { Angle, BBox, Vec2 } from "../src/base/math";
+import { Angle, BBox, Matrix3, Vec2 } from "../src/base/math";
 import { NullRenderer } from "../src/graphics/null-renderer";
 import { KicadPCB } from "../src/kicad";
 import * as board_items from "../src/kicad/board";
@@ -43,6 +43,7 @@ import {
     via_label_min_zoom,
 } from "../src/viewers/board/net-label-painter";
 import { NetLabelLayers } from "../src/viewers/board/net-label-layers";
+import { render_board_view } from "../src/viewers/board/board-view";
 import { BoardViewer } from "../src/viewers/board/viewer";
 import type { Polyline } from "../src/graphics/shapes";
 
@@ -687,12 +688,12 @@ suite("net labels: viewer integration", () => {
             // Far out: even the largest pad is under a screen pixel.
             viewer.viewport.camera.zoom = 0.6;
             viewer.viewport.camera.center = new Vec2(20, 20);
-            viewer.draw();
+            viewer.draw_now();
             expect(drawn(viewer)).to.deep.equal([]);
 
             // Pads legible, tracks (0.5 mm) still under 14 px.
             viewer.viewport.camera.zoom = 20;
-            viewer.draw();
+            viewer.draw_now();
             expect(drawn(viewer)).to.include(LayerNames.pad_netnames);
             expect(drawn(viewer)).to.include(F_CU_LABELS);
             expect(drawn(viewer)).to.include(B_CU_LABELS);
@@ -701,7 +702,7 @@ suite("net labels: viewer integration", () => {
             // Tracks and vias too (0.8 mm via needs 35.8/0.8 ≈ 45 px/mm).
             viewer.viewport.camera.zoom = 60;
             viewer.viewport.camera.center = new Vec2(25, 10);
-            viewer.draw();
+            viewer.draw_now();
             expect(drawn(viewer)).to.include(LayerNames.via_netnames);
         } finally {
             viewer.dispose();
@@ -718,7 +719,7 @@ suite("net labels: viewer integration", () => {
         try {
             viewer.viewport.camera.zoom = 40;
             viewer.viewport.camera.center = new Vec2(25, 10);
-            viewer.draw();
+            viewer.draw_now();
             const pads = label_layers(viewer).find(
                 (l) => l.name === LayerNames.pad_netnames,
             )!;
@@ -730,16 +731,159 @@ suite("net labels: viewer integration", () => {
             // is touched.
             const band = NetLabelLayers.ZOOM_REBUILD_BAND;
             viewer.viewport.camera.zoom = 40 * Math.sqrt(band);
-            viewer.draw();
+            viewer.draw_now();
             expect(pads.graphics).to.equal(before);
             viewer.viewport.camera.zoom = 40 / Math.sqrt(band);
-            viewer.draw();
+            viewer.draw_now();
             expect(pads.graphics).to.equal(before);
 
             viewer.viewport.camera.zoom = 40 * band * 1.01;
-            viewer.draw();
+            viewer.draw_now();
             expect(pads.graphics).to.not.equal(before);
             expect(pads.graphics).to.not.equal(undefined);
+        } finally {
+            viewer.dispose();
+            canvas.remove();
+        }
+    });
+
+    test("following the camera within a budget keeps the last labels until the new ones are complete", async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 800;
+        canvas.height = 600;
+        document.body.append(canvas);
+        const viewer = await viewer_on(canvas);
+        try {
+            const camera = viewer.viewport.camera;
+            camera.zoom = 20;
+            camera.center = new Vec2(25, 10);
+            const labels = new NetLabelLayers(
+                viewer.renderer,
+                camera,
+                board,
+                viewer.layers as LayerSet,
+            );
+            expect(labels.update(0), "the first labels").to.equal(true);
+            const pads = label_layers(viewer).find(
+                (l) => l.name === LayerNames.pad_netnames,
+            )!;
+            const before = pads.graphics;
+            expect(before).to.not.equal(undefined);
+            const layer_count = () => Array.from(viewer.renderer.layers).length;
+            const count = layer_count();
+
+            camera.zoom = 60;
+            let calls = 1;
+            while (!labels.update(0)) {
+                expect(pads.graphics).to.equal(before);
+                // The camera keeps moving; the work still gets done.
+                camera.zoom *= 1.0001;
+                expect(++calls).to.be.lessThan(1000);
+            }
+            expect(calls).to.be.greaterThan(1);
+            expect(pads.graphics).to.not.equal(before);
+            expect(drawn(viewer)).to.include(LayerNames.via_netnames);
+
+            // A changed option does not wait, and leaves nothing behind.
+            camera.zoom = 20;
+            expect(labels.update(0)).to.equal(false);
+            labels.options = { ...labels.options, trackNetNames: false };
+            expect(labels.update(0)).to.equal(true);
+            expect(layer_count()).to.be.at.most(count);
+        } finally {
+            viewer.dispose();
+            canvas.remove();
+        }
+    });
+
+    /** Run `fn` with a clock that a step of any work moves on by 10 ms. */
+    async function with_slow_clock(fn: () => Promise<void>) {
+        const { now } = performance;
+        let time = now.call(performance);
+        performance.now = () => (time += 10);
+        try {
+            await fn();
+        } finally {
+            performance.now = now;
+        }
+    }
+
+    const next_frame = () => new Promise((done) => requestAnimationFrame(done));
+
+    /** A viewer at rest whose pad labels are out of date by one zoom. */
+    async function zoomed_viewer(canvas: HTMLCanvasElement) {
+        const viewer = await viewer_on(canvas);
+        viewer.viewport.camera.zoom = 20;
+        viewer.viewport.camera.center = new Vec2(25, 10);
+        viewer.draw_now();
+        viewer.viewport.camera.zoom = 60;
+        return viewer;
+    }
+
+    test("frames follow each other until the labels are complete", async () => {
+        const canvas = document.createElement("canvas");
+        canvas.style.cssText = "width:800px;height:600px";
+        document.body.append(canvas);
+        const viewer = await zoomed_viewer(canvas);
+        try {
+            expect(drawn(viewer)).to.not.include(LayerNames.via_netnames);
+            await with_slow_clock(async () => {
+                viewer.draw();
+                let frames = 0;
+                do {
+                    await next_frame();
+                    expect(++frames).to.be.lessThan(200);
+                } while (!drawn(viewer).includes(LayerNames.via_netnames));
+                expect(frames).to.be.greaterThan(2);
+            });
+        } finally {
+            viewer.dispose();
+            canvas.remove();
+        }
+    });
+
+    test("an open inset does not hurry the main view's labels", async () => {
+        const canvas = document.createElement("canvas");
+        canvas.style.cssText = "width:800px;height:600px";
+        const inset = document.createElement("canvas");
+        inset.style.cssText = "width:200px;height:150px";
+        document.body.append(canvas, inset);
+        const viewer = await zoomed_viewer(canvas);
+        try {
+            await with_slow_clock(async () => {
+                render_board_view(viewer, inset, () => Matrix3.scaling(10, 10));
+                expect(drawn(viewer)).to.not.include(LayerNames.via_netnames);
+            });
+        } finally {
+            viewer.dispose();
+            canvas.remove();
+            inset.remove();
+        }
+    });
+
+    test("a scene replaced while its labels catch up leaves none behind", async () => {
+        const canvas = document.createElement("canvas");
+        canvas.style.cssText = "width:800px;height:600px";
+        document.body.append(canvas);
+        const viewer = await zoomed_viewer(canvas);
+        try {
+            const label_graphics = () =>
+                Array.from(viewer.renderer.layers).filter((l) =>
+                    /NetNames/.test(l.name),
+                ).length;
+            await with_slow_clock(async () => {
+                // Stop at the first label layer that is made but not shown.
+                const shown = label_graphics();
+                viewer.redraw();
+                for (let i = 0; label_graphics() === shown; i++) {
+                    expect(i).to.be.lessThan(200);
+                    viewer.redraw();
+                }
+            });
+            expect(drawn(viewer)).to.not.include(LayerNames.via_netnames);
+            viewer.set_variant("Alt");
+            viewer.draw_now();
+            expect(label_graphics()).to.equal(drawn(viewer).length);
         } finally {
             viewer.dispose();
             canvas.remove();
@@ -756,7 +900,7 @@ suite("net labels: viewer integration", () => {
             const count = () => Array.from(viewer.renderer.layers).length;
             viewer.viewport.camera.zoom = 40;
             viewer.viewport.camera.center = new Vec2(25, 10);
-            viewer.draw();
+            viewer.draw_now();
             const baseline = count();
             expect(drawn(viewer).length).to.be.greaterThan(0);
 
@@ -765,7 +909,7 @@ suite("net labels: viewer integration", () => {
             for (let i = 0; i < 6; i++) {
                 zoom *= NetLabelLayers.ZOOM_REBUILD_BAND * 1.05;
                 viewer.viewport.camera.zoom = zoom;
-                viewer.draw();
+                viewer.draw_now();
                 expect(drawn(viewer).length).to.be.greaterThan(0);
             }
             expect(count()).to.equal(baseline);
@@ -784,7 +928,7 @@ suite("net labels: viewer integration", () => {
         try {
             viewer.viewport.camera.zoom = 60;
             viewer.viewport.camera.center = new Vec2(20, 12);
-            viewer.draw();
+            viewer.draw_now();
             const state = viewer.get_host_view_state().objectVisibility;
             expect(state.padNumbers).to.equal(true);
             expect(state.padNetNames).to.equal(true);
@@ -797,7 +941,7 @@ suite("net labels: viewer integration", () => {
             ).to.equal(false);
             // Through vias have nothing to show without their net name; the
             // blind via keeps its layer pair.
-            viewer.draw();
+            viewer.draw_now();
             const by_layer = viewer.net_label_layouts();
             expect(by_layer.get(LayerNames.via_netnames)?.length ?? 0).to.equal(
                 1,
@@ -809,7 +953,7 @@ suite("net labels: viewer integration", () => {
 
             viewer.set_host_object_visibility("padNumbers", false);
             viewer.set_host_object_visibility("padNetNames", false);
-            viewer.draw();
+            viewer.draw_now();
             const off = viewer.net_label_layouts();
             expect(off.get(LayerNames.pad_netnames)).to.equal(undefined);
             expect(off.get(F_CU_LABELS)).to.equal(undefined);
@@ -838,12 +982,12 @@ suite("net labels: viewer integration", () => {
             viewer.viewport.camera.zoom = 30;
             viewer.viewport.camera.center = new Vec2(15, 10);
             viewer.set_host_object_visibility("trackNetNames", false);
-            viewer.draw();
+            viewer.draw_now();
             const first = viewer.layers as LayerSet;
             expect(drawn(viewer)).to.include(F_CU_LABELS);
 
             expect(viewer.set_variant("Alt")).to.equal(true);
-            viewer.draw();
+            viewer.draw_now();
             expect(viewer.layers).to.not.equal(first);
             expect(drawn(viewer)).to.include(F_CU_LABELS);
             expect(
@@ -852,7 +996,7 @@ suite("net labels: viewer integration", () => {
             ).to.equal(false);
 
             expect(viewer.set_variant(null)).to.equal(true);
-            viewer.draw();
+            viewer.draw_now();
             expect(drawn(viewer)).to.include(F_CU_LABELS);
         } finally {
             viewer.dispose();
@@ -869,13 +1013,13 @@ suite("net labels: viewer integration", () => {
         try {
             viewer.viewport.camera.zoom = 60;
             viewer.viewport.camera.center = new Vec2(20, 12);
-            viewer.draw();
+            viewer.draw_now();
             expect(drawn(viewer).length).to.be.greaterThan(0);
             viewer.apply_host_layer_preset("none");
-            viewer.draw();
+            viewer.draw_now();
             expect(drawn(viewer)).to.deep.equal([]);
             viewer.apply_host_layer_preset("all");
-            viewer.draw();
+            viewer.draw_now();
             expect(drawn(viewer).length).to.be.greaterThan(0);
         } finally {
             viewer.dispose();

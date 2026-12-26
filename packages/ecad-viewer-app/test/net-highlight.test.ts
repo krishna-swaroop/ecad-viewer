@@ -285,30 +285,30 @@ suite("net highlight: labels survive the dim", () => {
         );
 
     test("only highlighted nets' labels are repeated on the foreground layer", () => {
-        viewer.draw();
+        viewer.draw_now();
         expect(emphasis().graphics).to.equal(undefined);
         expect(layer(viewer, F_CU_LABELS).graphics).to.not.equal(undefined);
 
         viewer.set_highlighted_nets([1]);
-        viewer.draw();
+        viewer.draw_now();
         expect(emphasis().graphics).to.not.equal(undefined);
         // The native label layers are untouched.
         expect(layer(viewer, F_CU_LABELS).graphics).to.not.equal(undefined);
         expect(layer(viewer, F_CU_LABELS).visible).to.equal(true);
 
         viewer.clear_selection();
-        viewer.draw();
+        viewer.draw_now();
         expect(emphasis().graphics).to.equal(undefined);
     });
 
     test("hiding a layer during a highlight drops its labels from the emphasis copy", () => {
         viewer.viewport.camera.center = new Vec2(22, 15);
         viewer.set_highlighted_nets([2]);
-        viewer.draw();
+        viewer.draw_now();
         const with_in1 = emphasis().graphics;
         expect(with_in1).to.not.equal(undefined);
         viewer.set_host_layer_visibility(LayerNames.in1_cu, false);
-        viewer.draw();
+        viewer.draw_now();
         const without = emphasis().graphics;
         // A rebuild happened: the layer object is new.
         expect(without).to.not.equal(with_in1);

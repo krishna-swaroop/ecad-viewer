@@ -514,6 +514,33 @@ export abstract class Renderer implements IDisposable {
             this.line(points, width, color);
         }
     }
+
+    /** Draw a disc at every crossing of the columns `xs` and the rows `ys`. */
+    dots(xs: number[], ys: number[], radius: number, color: Color): void {
+        for (const x of xs) {
+            for (const y of ys) this.circle(new Vec2(x, y), radius, color);
+        }
+    }
+
+    /**
+     * Draw polylines moved by (dx, dy). The points are left as they are, so
+     * the same text can be shaped once and drawn at many places.
+     */
+    placed_polylines(
+        lines: Vec2[][],
+        dx: number,
+        dy: number,
+        width?: number,
+        color?: Color,
+    ): void {
+        this.polylines(
+            lines.map((points) =>
+                points.map((p) => new Vec2(p.x + dx, p.y + dy)),
+            ),
+            width,
+            color,
+        );
+    }
 }
 
 /** A colour a whole layer is drawn towards, and how far, from 0 to 1. */

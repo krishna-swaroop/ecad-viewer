@@ -250,15 +250,15 @@ suite("board insets: render_view", () => {
     test("an inactive viewer is not redrawn; it redraws when reactivated", async () => {
         viewer.set_active(false);
         let draws = 0;
-        const original = viewer.draw_now.bind(viewer);
-        viewer.draw_now = () => {
+        const original = viewer.redraw.bind(viewer);
+        viewer.redraw = () => {
             draws++;
             original();
         };
         const camera = camera_on(viewer, "R1");
         viewer.render_view(target, (w, h) => inset_matrix(camera, w, h));
         expect(draws).to.equal(0);
-        viewer.draw_now = original;
+        viewer.redraw = original;
         viewer.set_active(true);
         await new Promise((r) => requestAnimationFrame(() => r(null)));
         // Reactivation schedules a full main frame (Viewer.set_active).

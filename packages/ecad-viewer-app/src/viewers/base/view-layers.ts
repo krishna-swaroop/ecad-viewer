@@ -223,10 +223,19 @@ export class ViewLayerSet implements IDisposable {
         );
     }
 
+    readonly #owned = new Set<IDisposable>();
+
+    /** Dispose of `item` with this set. */
+    own(item: IDisposable) {
+        this.#owned.add(item);
+    }
+
     /**
      * Dispose of any resources held by layers
      */
     dispose() {
+        for (const item of this.#owned) item.dispose();
+        this.#owned.clear();
         for (const layer of [
             this.#overlay,
             this.#selection_bg,

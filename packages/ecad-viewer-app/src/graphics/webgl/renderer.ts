@@ -307,14 +307,48 @@ export class WebGL2Renderer extends Renderer {
         this.#active_layer!.geometry.add_line(line);
     }
 
+    override dots(
+        xs: number[],
+        ys: number[],
+        radius: number,
+        color: Color,
+    ): void {
+        // A grid has a hundred thousand of them: see placed_polylines.
+        if (
+            this.tracking_bbox ||
+            this.color_transform ||
+            !this.state.matrix.is_identity
+        ) {
+            super.dots(xs, ys, radius, color);
+            return;
+        }
+        this.#active_layer!.geometry.add_dots(xs, ys, radius, color);
+    }
+
     override polylines(lines: Vec2[][], width?: number, color?: Color): void {
+        this.placed_polylines(lines, 0, 0, width, color);
+    }
+
+    override placed_polylines(
+        lines: Vec2[][],
+        dx: number,
+        dy: number,
+        width?: number,
+        color?: Color,
+    ): void {
         // Bulk text (net labels, board text) is stroked by the thousand on
         // layers that never track bboxes, usually at an identity state
         // matrix. In that case skip prep_line's per-stroke copy, matrix pass
         // and bbox bookkeeping: at that volume it costs more than the
         // tessellation it feeds.
         if (this.tracking_bbox || !this.state.matrix.is_identity) {
-            super.polylines(lines, width, color);
+            const placed =
+                dx || dy
+                    ? lines.map((points) =>
+                          points.map((p) => new Vec2(p.x + dx, p.y + dy)),
+                      )
+                    : lines;
+            super.polylines(placed, width, color);
             return;
         }
 
@@ -327,11 +361,13 @@ export class WebGL2Renderer extends Renderer {
             stroke_color = this.color_transform(stroke_color);
         }
 
-        const stroke_width = width ?? this.state.stroke_width;
-        const geometry = this.#active_layer!.geometry;
-        for (const points of lines) {
-            geometry.add_line(new Polyline(points, stroke_width, stroke_color));
-        }
+        this.#active_layer!.geometry.add_strokes(
+            lines,
+            dx,
+            dy,
+            width ?? this.state.stroke_width,
+            stroke_color,
+        );
     }
 
     override polygon(polygon_or_points: Polygon | Vec2[], color?: Color): void {
