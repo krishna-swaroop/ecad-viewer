@@ -12,7 +12,7 @@ import {
     type ElementOrFragment,
 } from "../../../base/web-components";
 import { KCUISelectElement, KCUIElement } from "../../../kc-ui";
-import type { KicadPCB, KicadSch } from "../../../kicad";
+import { KicadPCB, type KicadSch } from "../../../kicad";
 import {
     EcadCommentAreaEvent,
     EcadOverlayClickEvent,
@@ -242,8 +242,15 @@ export abstract class KCViewerAppElement<
         }
     }
 
+    /** The document last asked for. */
+    #wanted: KicadAssert | null = null;
+
     override async load(src: KicadAssert) {
+        this.#wanted = src;
         await this.viewerReady;
+        if (src instanceof KicadPCB) await src.prepared;
+        // Another one was asked for while this one was being prepared.
+        if (this.#wanted !== src) return;
         const documentViewer = this.viewer as Viewer & {
             is_disposed?: boolean;
             set_drawing_sheet?: (

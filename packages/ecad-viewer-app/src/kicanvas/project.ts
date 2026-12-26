@@ -807,49 +807,32 @@ export class Project extends EventTarget implements IDisposable {
         // detach the fill's own packed coordinates.
         const rings = fills.map((fill) => fill.coords.slice());
 
-        // Largest first, each to the lightest group, one group per worker.
-        const groups: number[][] = Array.from(
-            { length: Math.min(this._pool.size, fills.length) },
-            () => [],
-        );
-        const load = groups.map(() => 0);
-        const order = rings
+        // Largest first; the pool gives each to the next worker that is free.
+        const order = fills
             .map((_, i) => i)
             .sort((a, b) => rings[b]!.length - rings[a]!.length);
-        for (const i of order) {
-            const g = load.indexOf(Math.min(...load));
-            groups[g]!.push(i);
-            load[g]! += rings[i]!.length;
-        }
 
         try {
-            await Promise.all(
-                groups.map(async (group) => {
-                    const batch = group.map((i) => rings[i]!);
-                    const prepared = await this._pool.run((worker) =>
-                        worker.prepare_fills(
-                            Comlink.transfer(
-                                batch,
-                                batch.map((r) => r.buffer as ArrayBuffer),
-                            ),
+            const prepared = await Promise.all(
+                order.map((i) =>
+                    this._pool.run((worker) =>
+                        worker.prepare_fill(
+                            Comlink.transfer(rings[i]!, [
+                                rings[i]!.buffer as ArrayBuffer,
+                            ]),
                         ),
-                    );
-                    group.forEach((i, j) => {
-                        fills[i]!.triangles = prepared[j]!.triangles;
-                        fills[i]!.triangles_ranges = prepared[j]!.ranges;
-                        fills[i]!.outline = prepared[j]!.outline;
-                        fills[i]!.triangles_bbox = fills[i]!.bbox;
-                    });
-                }),
+                    ),
+                ),
             );
+            order.forEach((i, j) => {
+                const { triangles, ranges, outline } = prepared[j]!;
+                fills[i]!.triangles = triangles;
+                fills[i]!.triangles_ranges = ranges;
+                fills[i]!.outline = outline;
+                fills[i]!.triangles_bbox = fills[i]!.bbox;
+            });
         } catch (e) {
             log.warn(`zone triangulation in workers failed: ${e}`);
-            for (const fill of fills) {
-                fill.triangles = undefined;
-                fill.triangles_bbox = undefined;
-                fill.triangles_ranges = undefined;
-                fill.outline = undefined;
-            }
         }
 
         if (t0) {
@@ -942,7 +925,7 @@ export class Project extends EventTarget implements IDisposable {
         const t_model1 = perf ? performance.now() : 0;
 
         if (doc instanceof KicadPCB) {
-            await this.#prepare_zone_fills(doc);
+            doc.prepared = this.#prepare_zone_fills(doc);
         }
 
         if (perf) {

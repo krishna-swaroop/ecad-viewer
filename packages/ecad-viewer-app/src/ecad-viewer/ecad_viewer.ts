@@ -1594,6 +1594,10 @@ export class ECadViewer extends KCUIElement implements InputContainer {
                     `Comparison files: [${describe(this.#project)}].`,
             );
         }
+        for (const document of [reference_resolved, comparison_resolved]) {
+            if (document instanceof KicadPCB) await document.prepared;
+        }
+        assert_current();
         const reference_document =
             reference_resolved ?? empty_diff_document(prepared.context, path);
         const comparison_document =
