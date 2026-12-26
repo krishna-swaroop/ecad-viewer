@@ -572,6 +572,7 @@ export abstract class RenderLayer implements IDisposable {
     ): void;
 }
 
+/** Its values are shared by the states copied from it: replace them. */
 export class RenderState {
     constructor(
         public matrix: Matrix3 = Matrix3.identity(),
@@ -582,9 +583,9 @@ export class RenderState {
 
     copy() {
         return new RenderState(
-            this.matrix.copy(),
-            this.fill?.copy(),
-            this.stroke?.copy(),
+            this.matrix,
+            this.fill,
+            this.stroke,
             this.stroke_width,
         );
     }
@@ -640,10 +641,12 @@ export class RenderStateStack {
     }
 
     /**
-     * Multiply the current matrix with the given one
+     * Multiply the current matrix with the given one, which must not change
+     * from then on.
      */
     multiply(mat: Matrix3) {
-        this.top.matrix.multiply_self(mat);
+        const { top } = this;
+        top.matrix = top.matrix.is_identity ? mat : top.matrix.multiply(mat);
     }
 
     /**

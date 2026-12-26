@@ -360,9 +360,8 @@ class NoConnectPainter extends SchematicItemPainter {
         const size = schematic_items.DefaultValues.noconnect_size / 2;
 
         this.gfx.state.push();
-        this.gfx.state.matrix.translate_self(
-            nc.at.position.x,
-            nc.at.position.y,
+        this.gfx.state.multiply(
+            Matrix3.translation(nc.at.position.x, nc.at.position.y),
         );
 
         this.gfx.line(
