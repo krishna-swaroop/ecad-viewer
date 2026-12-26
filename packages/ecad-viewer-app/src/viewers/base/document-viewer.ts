@@ -98,8 +98,19 @@ export abstract class DocumentViewer<
         this.theme = theme;
     }
 
-    protected abstract create_painter(): PainterT;
-    protected abstract create_layer_set(): ViewLayerSetT;
+    protected abstract create_painter(
+        layers: ViewLayerSetT,
+        document: DocumentT,
+    ): PainterT;
+    protected abstract create_layer_set(document: DocumentT): ViewLayerSetT;
+
+    /** The layers paint() is to fill, and what paints them. */
+    protected create_scene(): { layers: ViewLayerSetT; painter: PainterT } {
+        const layers = this.create_layer_set(this.document);
+        const painter = this.create_painter(layers, this.document);
+        return { layers, painter };
+    }
+
     /** Additional immutable identity for document scenes (for example, sheet instance). */
     protected get scene_cache_context(): unknown {
         return null;
@@ -382,11 +393,12 @@ export abstract class DocumentViewer<
                 ?.get(this.scene_cache_context)
                 ?.delete(this.#diff_presentation);
         }
-        this.layers = this.disposables.add(this.create_layer_set());
+        const { layers, painter } = this.create_scene();
+        this.layers = this.disposables.add(layers);
         this.rebind_overlay_layers();
 
         // Paint the board
-        this.painter = this.create_painter();
+        this.painter = painter;
         this.painter.diff_presentation = this.#diff_presentation;
         this.painter.paint(
             this.document,

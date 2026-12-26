@@ -86,13 +86,30 @@ export class DocumentPainter {
         return this.#painters;
     }
 
-    paint(document: PaintableDocument, extra_items: readonly object[] = []) {
-        log.debug("Painting");
-        log.debug("Sorting paintable items into layers");
+    /** Layers that paint_ahead() has painted, once it has. */
+    #painted_ahead: Set<ViewLayer> | null = null;
 
-        const perf = isEcadPerfLogEnabled();
-        const t0 = perf ? performance.now() : 0;
+    /**
+     * Paint a document but for the layers in `later`, a layer at a time: other
+     * tasks can run whenever this yields. paint() then does the rest.
+     */
+    *paint_ahead(
+        document: PaintableDocument,
+        later: (layer: ViewLayer) => boolean,
+    ): Generator<void, void, void> {
+        this.#sort(document, []);
+        const painted = (this.#painted_ahead = new Set());
+        for (const layer of this.paintable_layers()) {
+            if (later(layer)) continue;
+            yield;
+            // paint() did not wait.
+            if (this.#painted_ahead !== painted) return;
+            this.paint_layer(layer);
+            painted.add(layer);
+        }
+    }
 
+    #sort(document: PaintableDocument, extra_items: readonly object[]) {
         for (const item of this.#items(document, extra_items)) {
             const painter = this.painter_for(item);
 
@@ -105,6 +122,18 @@ export class DocumentPainter {
                 this.layers.by_name(layer_name)?.items.push(item);
             }
         }
+    }
+
+    paint(document: PaintableDocument, extra_items: readonly object[] = []) {
+        log.debug("Painting");
+        log.debug("Sorting paintable items into layers");
+
+        const perf = isEcadPerfLogEnabled();
+        const t0 = perf ? performance.now() : 0;
+
+        const painted = this.#painted_ahead;
+        this.#painted_ahead = null;
+        if (!painted) this.#sort(document, extra_items);
 
         const sort_ms = perf ? performance.now() - t0 : 0;
         let tessellate_ms = 0;
@@ -118,6 +147,7 @@ export class DocumentPainter {
         }[] = [];
 
         for (const layer of this.paintable_layers()) {
+            if (painted?.has(layer)) continue;
             log.debug(
                 `Painting layer ${layer.name} with ${layer.items.length} items`,
             );
