@@ -144,21 +144,21 @@ suite("cull: triangles", () => {
         // 4096 tiny triangles on a 64 × 64 lattice, colour = triangle index.
         const n = 4096;
         const positions = new Float32Array(n * 6);
-        const colors = new Float32Array(n * 12);
+        const colors = new Uint32Array(n * 3);
         for (let t = 0; t < n; t++) {
             const x = (t % 64) * 2;
             const y = Math.floor(t / 64) * 2;
             positions.set([x, y, x + 1, y, x, y + 1], t * 6);
-            colors.fill(t, t * 12, t * 12 + 12);
+            colors.fill(t, t * 3, t * 3 + 3);
         }
-        const ranges = cull_triangles(positions, colors, 4)!;
+        const ranges = cull_triangles(positions, colors)!;
         expect(ranges).to.not.equal(null);
         expect(ranges.reduce((s, r) => s + r.count, 0)).to.equal(n * 3);
         const seen = new Set<number>();
         for (let t = 0; t < n; t++) {
             // Each triangle keeps its own colour on all 3 vertices.
-            const c = colors[t * 12]!;
-            expect(colors[t * 12 + 11]).to.equal(c);
+            const c = colors[t * 3]!;
+            expect(colors[t * 3 + 2]).to.equal(c);
             // ...and its own geometry.
             const x = positions[t * 6]!;
             expect(positions[t * 6 + 2]).to.equal(x + 1);
@@ -173,7 +173,7 @@ suite("cull: triangles", () => {
 
     test("small triangle lists are left alone", () => {
         expect(
-            cull_triangles(new Float32Array(600), new Float32Array(1200), 4),
+            cull_triangles(new Float32Array(600), new Uint32Array(300)),
         ).to.equal(null);
     });
 });

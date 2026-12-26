@@ -365,9 +365,16 @@ export class BoardViewer extends DocumentViewer<
             this.#restore_zone_layers();
         }
         const nets = this.#highlighted_nets;
-        this.painter.paint_highlight(this.board, nets, (name) =>
-            this.#layer_visible(name),
-        );
+        // Asked per item, and each answer reads the layers panel.
+        const visible = new Map<string, boolean>();
+        this.painter.paint_highlight(this.board, nets, (name) => {
+            let answer = visible.get(name);
+            if (answer === undefined) {
+                answer = this.#layer_visible(name);
+                visible.set(name, answer);
+            }
+            return answer;
+        });
         const labels = this.#net_labels_for_current_scene();
         if (labels) labels.emphasized_nets = nets.size ? nets : null;
         this.draw();
@@ -1201,7 +1208,12 @@ export class BoardViewer extends DocumentViewer<
         this.#spatial_overflow = [];
         const width = max_x - min_x;
         const height = max_y - min_y;
-        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        if (
+            !Number.isFinite(width) ||
+            !Number.isFinite(height) ||
+            width <= 0 ||
+            height <= 0
+        ) {
             this.#spatial_grid = null;
             return;
         }

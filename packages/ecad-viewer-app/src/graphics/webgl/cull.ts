@@ -206,9 +206,9 @@ export const MIN_TRIANGLES = 1024;
 export const TARGET_TRIANGLES_PER_CELL = 512;
 
 /**
- * Reorder a triangle list (2 floats per vertex, 3 vertices per triangle,
- * `stride` floats of colour per vertex) by grid cell of each triangle's
- * centroid, in place of the input arrays, and return the per-cell ranges.
+ * Reorder a triangle list (2 floats per vertex, 3 vertices per triangle, one
+ * packed colour per vertex) by grid cell of each triangle's centroid, in
+ * place of the input arrays, and return the per-cell ranges.
  *
  * Triangles of one polygon never overlap, so their order does not matter;
  * the sort is stable, so overlapping polygons keep their relative order
@@ -217,10 +217,9 @@ export const TARGET_TRIANGLES_PER_CELL = 512;
  */
 export function cull_triangles(
     positions: Float32Array,
-    colors: Float32Array,
-    color_stride: number,
+    colors: Uint32Array,
 ): CullRange[] | null {
-    const ranges = cull_shapes(positions, 3, colors, color_stride * 3);
+    const ranges = cull_shapes(positions, 3, colors, 3);
     // Counted in vertices, as triangle lists are drawn.
     return (
         ranges?.map((r) => ({
@@ -249,7 +248,7 @@ export function cull_segments(
 function cull_shapes(
     positions: Float32Array,
     points: 2 | 3,
-    data: Float32Array | Uint32Array,
+    data: Uint32Array,
     data_stride: number,
 ): CullRange[] | null {
     const stride = points * 2;
@@ -301,11 +300,15 @@ function cull_shapes(
     const old = data.slice();
     for (let t = 0; t < shapes; t++) {
         const d = next[cells[t]!]!++;
-        positions.set(pos.subarray(t * stride, (t + 1) * stride), d * stride);
-        data.set(
-            old.subarray(t * data_stride, (t + 1) * data_stride),
-            d * data_stride,
-        );
+        // Element by element: a subarray() per shape costs far more.
+        let to = d * stride;
+        for (let from = t * stride; from < (t + 1) * stride; from++) {
+            positions[to++] = pos[from]!;
+        }
+        to = d * data_stride;
+        for (let from = t * data_stride; from < (t + 1) * data_stride; from++) {
+            data[to++] = old[from]!;
+        }
     }
     const ranges: CullRange[] = [];
     for (let c = 0; c < grid * grid; c++) {
