@@ -26,7 +26,7 @@ import {
     TitleBlock,
     expand_text_vars,
 } from "./common";
-import { boardProto as B } from "kicad-parser";
+import { boardProto as B, restore_properties } from "kicad-parser";
 
 import type { BoardNodeType } from "./board_node_type";
 import {
@@ -1012,7 +1012,9 @@ export class Footprint implements BoardNode {
     sheetfile: string = "";
     fp_texts: FpText[] = [];
     _uuid?: string;
-    properties_kicad_8: Property_Kicad_8[] = [];
+    /** The properties that may be drawn: all, unless hidden ones are text. */
+    #properties: Property_Kicad_8[] = [];
+    #hidden_properties?: B.I_HiddenProperties;
     /** Design-variant records, in file order (KiCad 10). */
     variants: FootprintVariantRecord[] = [];
 
@@ -1076,7 +1078,8 @@ export class Footprint implements BoardNode {
         this.zones = data.zones?.map((z) => new Zone(z, this)) ?? [];
         this.models = data.models?.map((m) => new Model(m)) ?? [];
         this.pads = data.pads?.map((p) => new Pad(p, this)) ?? [];
-        this.properties_kicad_8 =
+        this.#hidden_properties = data.hidden_properties;
+        this.#properties =
             data.properties_kicad_8?.map(
                 (p) => new Property_Kicad_8(p, this),
             ) ?? [];
@@ -1098,13 +1101,16 @@ export class Footprint implements BoardNode {
 
         if (!this.reference?.length || !this.value?.length) {
             // Kicad 8.0 reference and value
-            for (const pro of this.properties_kicad_8) {
+            for (const pro of this.#properties) {
                 if (pro.name === "Reference") {
                     this.reference = pro.value;
                 } else if (pro.name === "Value") {
                     this.value = pro.value;
                 }
             }
+            this.reference =
+                this.#hidden_properties?.reference ?? this.reference;
+            this.value = this.#hidden_properties?.value ?? this.value;
         }
 
         // Kicad 7.0 reference and value
@@ -1128,12 +1134,38 @@ export class Footprint implements BoardNode {
         this._uuid = id;
     }
 
+    /** All properties, in file order. Parses the hidden ones if needed. */
+    get properties_kicad_8(): Property_Kicad_8[] {
+        const hidden = this.#hidden_properties;
+        if (hidden) {
+            this.#hidden_properties = undefined;
+            this.#properties = restore_properties(
+                this.#properties,
+                hidden,
+                (p) => new Property_Kicad_8(p, this),
+            );
+        }
+        return this.#properties;
+    }
+
     *items() {
+        yield* this.#graphics();
+        yield* this.properties_kicad_8;
+    }
+
+    /** The items there may be something to draw for. */
+    *drawn_items() {
+        yield* this.#graphics();
+        for (const property of this.#properties) {
+            if (!property.hide) yield property;
+        }
+    }
+
+    *#graphics() {
         yield* this.drawings ?? [];
         yield* this.zones ?? [];
         yield* this.pads.values() ?? [];
         yield* this.fp_texts ?? [];
-        yield* this.properties_kicad_8 ?? [];
     }
 
     get Reference() {

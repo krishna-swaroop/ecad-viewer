@@ -314,6 +314,21 @@ export interface I_Footprint {
     models: I_Model[];
     pads: I_Pad[];
     properties_kicad_8: I_Property_Kicad_8[];
+    /**
+     * The hidden properties, when the parser was asked to leave them as text;
+     * `properties_kicad_8` then has only the others. See restore_properties().
+     */
+    hidden_properties?: I_HiddenProperties;
+}
+
+export interface I_HiddenProperties {
+    /** Their source, in file order. */
+    text: string;
+    /** Where each of the other properties was among all of them. */
+    shown_at: number[];
+    /** The footprint's reference and value, where those are hidden. */
+    reference?: string;
+    value?: string;
 }
 
 export interface I_Property_Kicad_8 {
