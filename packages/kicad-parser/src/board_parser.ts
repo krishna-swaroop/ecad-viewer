@@ -922,6 +922,121 @@ function parseFootprint(expr: Parseable): B.I_Footprint {
     return parse_with(expr, FOOTPRINT_SCHEMA) as unknown as B.I_Footprint;
 }
 
+/** Whether the property at `src[start, end)` is hidden, or null if unclear. */
+function scan_property(
+    src: string,
+    start: number,
+    end: number,
+): { hide: boolean; name?: string; value?: string } | null {
+    const words: (string | number)[] = [];
+    let hide = false;
+    let clear = true;
+    const ok = scan_sexpr_children(
+        src,
+        start,
+        end,
+        "property",
+        (tag, tag_start, tag_end) => {
+            if (tag !== "hide") return;
+            // Any other spelling is left to the full parser.
+            if (src.slice(tag_start, tag_end) === "(hide yes)") hide = true;
+            else clear = false;
+        },
+        (word) => words.push(word),
+    );
+    // Name and value only: a bare flag may follow them in older files.
+    if (!ok || !clear || words.length !== 2) return null;
+    const [name, value] = words;
+    if (typeof name !== "string" || typeof value !== "string") return null;
+    // parse_with() would take these for flags of the property.
+    if (PROPERTY_KICAD8_SCHEMA.defs_map.has(name)) return null;
+    if (PROPERTY_KICAD8_SCHEMA.defs_map.has(value)) return null;
+    return { hide, name, value };
+}
+
+/**
+ * Parse the footprint at `src[start, end)`, leaving its hidden properties as
+ * text (see I_Footprint.hidden_properties).
+ */
+function parseFootprintDeferred(
+    src: string,
+    start: number,
+    end: number,
+): B.I_Footprint {
+    const out: Record<string, any> = {};
+    const defs = FOOTPRINT_SCHEMA.defs_map;
+    const hidden: B.I_HiddenProperties = { text: "", shown_at: [] };
+    let count = 0;
+    let words = 0;
+    // The run of adjacent hidden properties being read.
+    let run_start = 0;
+    let run_end = 0;
+    const end_run = () => {
+        hidden.text += src.slice(run_start, run_end);
+        run_start = run_end = 0;
+    };
+
+    const ok = scan_sexpr_children(
+        src,
+        start,
+        end,
+        "footprint",
+        (tag, child_start, child_end) => {
+            const def = defs.get(tag);
+            if (!def) {
+                end_run();
+                return;
+            }
+            if (tag === "property") {
+                const at = count++;
+                const found = scan_property(src, child_start, child_end);
+                if (found?.hide) {
+                    if (found.name === "Reference")
+                        hidden.reference = found.value;
+                    else if (found.name === "Value") hidden.value = found.value;
+                    if (run_start === run_end) run_start = child_start;
+                    run_end = child_end;
+                    return;
+                }
+                hidden.shown_at.push(at);
+            }
+            end_run();
+            const child = listify_range(src, child_start, child_end, true)[0];
+            out[def.name] = def.fn(out, def.name, child!);
+        },
+        (word) => {
+            end_run();
+            // As in parse_with(): a flag, or else the next positional value.
+            const def =
+                (typeof word === "string" ? defs.get(word) : undefined) ??
+                defs.get(words++);
+            if (def) out[def.name] = def.fn(out, def.name, word);
+        },
+    );
+    if (!ok) {
+        return parseFootprint(listify_range(src, start, end, true)[0] as List);
+    }
+    end_run();
+    if (hidden.text) out["hidden_properties"] = hidden;
+    return out as unknown as B.I_Footprint;
+}
+
+/**
+ * All of a footprint's properties in file order, given those that were parsed
+ * with it and the text of the hidden ones.
+ */
+export function restore_properties<T>(
+    shown: readonly T[],
+    hidden: B.I_HiddenProperties,
+    make: (property: B.I_Property_Kicad_8) => T,
+): T[] {
+    const all = listify(hidden.text).map((expr) =>
+        make(parsePropertyKicad8(expr as List)),
+    );
+    hidden.shown_at.forEach((at, i) => all.splice(at, 0, shown[i]!));
+    return all;
+}
+
 const LINE_SEGMENT_SCHEMA = compile_schema(
     P.start("segment"),
     P.vec2("start"),
@@ -1047,7 +1162,17 @@ export interface BoardChunk {
     rest: { tag: string; expr: List }[];
 }
 
+export interface BoardParserOptions {
+    /**
+     * Leave the hidden properties of footprints as text. A board has tens of
+     * thousands of them, they are never drawn, and few are ever looked at.
+     */
+    defer_hidden_properties?: boolean;
+}
+
 export class BoardParser {
+    constructor(private readonly options: BoardParserOptions = {}) {}
+
     /**
      * Parse a `.kicad_mod` file into one footprint.
      *
@@ -1073,7 +1198,7 @@ export class BoardParser {
         // base64 blobs) in O(1) memory.
         const out: Record<string, any> = {};
         try {
-            if (stream_board(text, out)) {
+            if (stream_board(text, out, this.options)) {
                 if (want_breakdown) {
                     const t1 = performance.now();
                     ecadPerfLog(
@@ -1102,7 +1227,7 @@ export class BoardParser {
         const rest: BoardChunk["rest"] = [];
         let ended = false;
         try {
-            const streamed = stream_board(text, out, (tag, expr, start) => {
+            const streamed = stream_board(text, out, this.options, (tag, expr, start) => {
                 if (tag === CHUNK_END) ended = start === chunk_end_at(text);
                 else if (first) return false;
                 else rest.push({ tag, expr: expr() });
@@ -1144,6 +1269,7 @@ function parse_child(out: Record<string, any>, tag: string, expr: List) {
 function stream_board(
     text: string,
     out: Record<string, any>,
+    options: BoardParserOptions,
     other?: (tag: string, expr: () => List, start: number) => boolean,
 ): boolean {
     return scan_sexpr_children(
@@ -1154,6 +1280,12 @@ function stream_board(
         (tag, start, end) => {
             if (tag === "zone") {
                 (out["zones"] ??= []).push(parseZoneStreamed(text, start, end));
+                return;
+            }
+            if (tag === "footprint" && options.defer_hidden_properties) {
+                (out["footprints"] ??= []).push(
+                    parseFootprintDeferred(text, start, end),
+                );
                 return;
             }
             const def = BOARD_SCHEMA.defs_map.get(tag);

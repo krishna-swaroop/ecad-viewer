@@ -1,4 +1,9 @@
-export { BoardParser, type BoardChunk } from "./board_parser";
+export {
+    BoardParser,
+    restore_properties,
+    type BoardChunk,
+    type BoardParserOptions,
+} from "./board_parser";
 export { SchematicParser, parseLibSymbol } from "./schematic_parser";
 export {
     serializeSchematic,
