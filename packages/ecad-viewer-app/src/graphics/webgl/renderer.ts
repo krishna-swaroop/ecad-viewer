@@ -98,7 +98,8 @@ export class WebGL2Renderer extends Renderer {
     override dispose() {
         this.#size_observer?.disconnect();
         this.#size_observer = undefined;
-        for (const layer of this.layers) {
+        // A copy: each layer takes itself off the list.
+        for (const layer of [...this.#layers]) {
             layer.dispose();
         }
         this.#smooth_target?.dispose();

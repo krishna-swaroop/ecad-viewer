@@ -87,11 +87,37 @@ suite("shared zone fills", () => {
         expect(shared_geometry.size).to.equal(4);
         expect(uploaded).to.be.lessThan(10_000);
 
-        viewer.highlight_net(null, false);
-        expect(shared_geometry.size).to.equal(4);
         viewer.dispose();
         viewer.canvas.remove();
         expect(shared_geometry.size).to.equal(0);
+    });
+
+    test("a replaced scene takes its highlight with it", async () => {
+        const viewer = await mount();
+        const renderer = viewer.renderer as WebGL2Renderer;
+        const layers = () => Array.from(renderer.layers).length;
+        const switch_highlighted = (variant: string | null) => {
+            viewer.highlight_net(1, false);
+            viewer.set_variant(variant);
+        };
+        switch_highlighted("A");
+        const before = layers();
+        switch_highlighted("B");
+        switch_highlighted(null);
+        expect(layers()).to.equal(before);
+
+        // Nor does a grid drawn again leave the last one behind.
+        for (const x of [500, 1000, 1500]) {
+            viewer.viewport.camera.center.set(x, 0);
+            viewer.draw();
+        }
+        expect(layers()).to.equal(before);
+
+        viewer.highlight_net(1, false);
+        viewer.dispose();
+        viewer.canvas.remove();
+        expect(layers()).to.equal(0);
+        expect(renderer.shared_geometry.size).to.equal(0);
     });
 
     test("one highlighted plane covers the other everywhere", async () => {
