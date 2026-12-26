@@ -9,6 +9,7 @@ import "../build/ecad-viewer.js";
 
 import { KicadPCB } from "../src/kicad";
 import themes from "../src/kicanvas/themes";
+import type { BoardPainter } from "../src/viewers/board/painter";
 import { BoardViewer } from "../src/viewers/board/viewer";
 
 function board(name: string): string {
@@ -119,5 +120,145 @@ suite("loading a board", () => {
         } finally {
             host.remove();
         }
+    });
+
+    suite("painting ahead of the zone fills", () => {
+        /** A board with a large plane, a small pour and a track. */
+        const planes = (name: string) => {
+            const ring = (n: number, y: number) =>
+                Array.from({ length: n }, (_, i) => {
+                    const a = (i / n) * 2 * Math.PI;
+                    return `(xy ${10 + 5 * Math.cos(a)} ${y + 5 * Math.sin(a)})`;
+                }).join("");
+            const zone = (layer: string, n: number) =>
+                `(zone (net 1) (net_name "${name}") (layer "${layer}")
+                  (filled_polygon (layer "${layer}") (pts ${ring(n, 10)})))`;
+            const text = board(name).replace(/\)$/, "");
+            const parsed = new BoardParser().parse(
+                `${text}${zone("F.Cu", 6000)}${zone("B.Cu", 12)})`,
+            );
+            return new KicadPCB(`${name}.kicad_pcb`, parsed as never);
+        };
+        const PLANE = ":F.Cu:Zones";
+        const POUR = ":B.Cu:Zones";
+
+        let canvas: HTMLCanvasElement;
+        let viewer: BoardViewer;
+        /** The layers painted since the last call, sorted. */
+        let painted: () => string[];
+        const kept = () => [...viewer.renderer.layers].length;
+
+        setup(async () => {
+            canvas = document.createElement("canvas");
+            canvas.style.cssText = "width:400px;height:300px";
+            document.body.append(canvas);
+            viewer = new BoardViewer(canvas, true, themes.default.board);
+            await viewer.setup();
+            let names: string[] = [];
+            const start_layer = viewer.renderer.start_layer;
+            viewer.renderer.start_layer = function (name: string) {
+                names.push(name);
+                return start_layer.call(this, name);
+            };
+            painted = () => {
+                const all = names.sort();
+                names = [];
+                return all;
+            };
+        });
+        teardown(() => {
+            viewer.dispose();
+            canvas.remove();
+        });
+
+        test("only what waits for a fill is left to do on load", async () => {
+            await viewer.load(planes("shown"));
+            const [shown, layers, count] = [
+                viewer.board,
+                viewer.layers,
+                kept(),
+            ];
+            const all = painted();
+            expect(all).to.include.members([PLANE, POUR, "F.Cu"]);
+
+            const next = planes("next");
+            await viewer.paint_ahead(next);
+            const ahead = painted();
+            expect(ahead).to.include.members([POUR, "F.Cu"]);
+            expect(ahead).to.not.include(PLANE);
+            expect(viewer.board, "shown meanwhile").to.equal(shown);
+            expect(viewer.layers).to.equal(layers);
+
+            await viewer.load(next);
+            const rest = painted();
+            expect(rest).to.include(PLANE);
+            expect(rest).to.not.include.members([POUR, "F.Cu"]);
+            expect([...ahead, ...rest].sort()).to.deep.equal(all);
+            expect(viewer.board).to.equal(next);
+            expect(kept(), "the shown board's layers are freed").to.equal(
+                count,
+            );
+        });
+
+        test("is done again when the colours change before the load", async () => {
+            await viewer.load(planes("shown"));
+            const [all, count] = [painted(), kept()];
+            const next = planes("next");
+            await viewer.paint_ahead(next);
+            viewer.set_color_mode("net");
+            painted();
+            await viewer.load(next);
+            expect(painted()).to.deep.equal(all);
+            expect(viewer.layers.net_colored).to.equal(true);
+            expect(kept()).to.equal(count);
+        });
+
+        test("takes its net colours from the board it is of", async () => {
+            const color = () =>
+                (viewer as unknown as { painter: BoardPainter }).painter
+                    .net_colored;
+            viewer.set_color_mode("net");
+            await viewer.load(planes("shown"));
+            const all = painted();
+            const next = planes("next");
+            await viewer.paint_ahead(next);
+            const ahead = painted();
+            await viewer.load(next);
+            viewer.draw_now();
+            expect([...ahead, ...painted()].sort()).to.deep.equal(all);
+            expect(color()).to.equal(next);
+        });
+
+        test("is dropped for a board that was not painted ahead", async () => {
+            await viewer.load(planes("shown"));
+            const count = kept();
+            await viewer.paint_ahead(planes("first"));
+            await viewer.load(planes("second"));
+            expect(kept()).to.equal(count);
+        });
+
+        test("is dropped for another board, or for the one shown", async () => {
+            const shown = planes("shown");
+            await viewer.load(shown);
+            const count = kept();
+            const [first, second] = [planes("first"), planes("second")];
+            // The first gives way while it is being painted.
+            await Promise.all([
+                viewer.paint_ahead(first),
+                viewer.paint_ahead(second),
+            ]);
+            await viewer.paint_ahead(shown);
+            expect(kept()).to.equal(count);
+        });
+
+        test("a load that does not wait paints the rest once", async () => {
+            const next = planes("next");
+            await viewer.load(planes("shown"));
+            const all = painted();
+            const ahead = viewer.paint_ahead(next);
+            await viewer.load(next);
+            await ahead;
+            expect(painted()).to.deep.equal(all);
+        });
     });
 });

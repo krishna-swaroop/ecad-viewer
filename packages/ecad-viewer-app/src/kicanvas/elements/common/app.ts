@@ -250,7 +250,15 @@ export abstract class KCViewerAppElement<
         await this.viewerReady;
         if (src instanceof KicadPCB) {
             // The zone fills are still being made in workers.
-            (this.viewer as { prepare?(src: KicadPCB): void }).prepare?.(src);
+            const viewer = this.viewer as {
+                prepare?(src: KicadPCB): void;
+                paint_ahead?(src: KicadPCB): Promise<void>;
+            };
+            viewer.prepare?.(src);
+            // A board nobody sees yet is not painted until it is shown.
+            if (this.clientWidth && this.clientHeight) {
+                await viewer.paint_ahead?.(src);
+            }
             await src.prepared;
         }
         // Another one was asked for while this one was being prepared.

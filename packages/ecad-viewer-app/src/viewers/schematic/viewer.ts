@@ -776,10 +776,10 @@ export class SchematicViewer extends DocumentViewer<
         }
     }
 
-    protected override create_painter() {
+    protected override create_painter(layers: LayerSet) {
         return new SchematicPainter(
             this.renderer,
-            this.layers,
+            layers,
             this.theme,
             this.#instance_context,
         );

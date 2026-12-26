@@ -4,10 +4,12 @@
     Full text available at: https://opensource.org/licenses/MIT
 */
 
+import { next_task } from "../../base/async";
 import type { CrossHightAble } from "../../base/cross_highlight_able";
 import { BBox, Matrix3, Vec2 } from "../../base/math";
 import { Renderer } from "../../graphics";
 import { WebGL2Renderer } from "../../graphics/webgl";
+import { triangulation_ready } from "../../graphics/webgl/triangulate";
 import type { BoardTheme } from "../../kicad";
 import * as board_items from "../../kicad/board";
 import { normalize_variant_name } from "../../kicad/board-variant-resolution";
@@ -103,6 +105,9 @@ export type { BoardDiffSelectionEntry } from "./diff-layers";
 /** Time a frame may spend on net labels that follow the camera. */
 const NET_LABEL_BUDGET_MS = 4;
 
+/** Milliseconds paint_ahead() works before it lets other tasks run. */
+const PAINT_AHEAD_SLICE = 8;
+
 export class BoardViewer extends DocumentViewer<
     board_items.KicadPCB,
     BoardPainter,
@@ -172,11 +177,9 @@ export class BoardViewer extends DocumentViewer<
         return true;
     }
 
-    /** The board to take net colours from; a comparison has its own colours. */
-    get #net_colored(): board_items.KicadPCB | null {
-        return this.#color_mode === "net" && !this.diff_presentation
-            ? this.board
-            : null;
+    /** Whether to take net colours; a comparison has its own colours. */
+    get #net_colored(): boolean {
+        return this.#color_mode === "net" && !this.diff_presentation;
     }
 
     /**
@@ -185,7 +188,7 @@ export class BoardViewer extends DocumentViewer<
      */
     #apply_color_mode() {
         if (!this.document || !this.layers || !this.painter) return;
-        const net_colored = this.#net_colored;
+        const net_colored = this.#net_colored ? this.board : null;
         if (this.painter.net_colored === net_colored) return;
         this.painter.net_colored = net_colored;
         (this.layers as LayerSet).net_colored = !!net_colored;
@@ -1093,14 +1096,84 @@ export class BoardViewer extends DocumentViewer<
         return renderer;
     }
 
-    protected override create_painter() {
-        const painter = new BoardPainter(
-            this.renderer,
-            this.layers,
-            this.theme,
-        );
+    /** The scene paint_ahead() began, and what it depends on. */
+    #scene_ahead: {
+        board: board_items.KicadPCB;
+        key: readonly unknown[];
+        layers: LayerSet;
+        painter: BoardPainter;
+    } | null = null;
+
+    /** What else a scene is made from. */
+    get #scene_key(): readonly unknown[] {
+        return [this.theme, this.#variant, this.#net_colored];
+    }
+
+    /**
+     * Paint what does not need the zone fills of a board that is about to be
+     * loaded, while those are made in workers. What is on screen stays as it
+     * is; load() takes the scene from here.
+     */
+    async paint_ahead(src: board_items.KicadPCB): Promise<void> {
+        // Until the latter, areas are triangulated in slower JavaScript.
+        await Promise.all([this.setup_finished, triangulation_ready()]);
+        if (this.is_disposed || this.#scene_ahead?.board === src) return;
+        this.#drop_scene_ahead();
+        if (this.document === src) return;
+
+        const layers = this.create_layer_set(src);
+        const painter = this.create_painter(layers, src);
+        const scene = { board: src, key: this.#scene_key, layers, painter };
+        this.#scene_ahead = scene;
+
+        const later = new Set<string>();
+        for (const zone of src.zones) {
+            if (!zone.filled_polygons?.some((fill) => fill.is_prepared))
+                continue;
+            for (const name of painter.layers_for(zone)) later.add(name);
+        }
+        // The workers get their next fill from this thread.
+        let since = performance.now();
+        for (const _ of painter.paint_ahead(src, (l) => later.has(l.name))) {
+            if (performance.now() - since < PAINT_AHEAD_SLICE) continue;
+            await next_task();
+            if (this.#scene_ahead !== scene) return;
+            since = performance.now();
+        }
+    }
+
+    #drop_scene_ahead() {
+        this.#scene_ahead?.layers.dispose();
+        this.#scene_ahead = null;
+    }
+
+    protected override create_scene() {
+        const ahead = this.#scene_ahead;
+        const key = this.#scene_key;
+        if (
+            ahead?.board === this.document &&
+            !this.diff_presentation &&
+            ahead.key.every((value, i) => value === key[i])
+        ) {
+            this.#scene_ahead = null;
+            return ahead;
+        }
+        this.#drop_scene_ahead();
+        return super.create_scene();
+    }
+
+    override dispose() {
+        this.#drop_scene_ahead();
+        super.dispose();
+    }
+
+    protected override create_painter(
+        layers: LayerSet,
+        board: board_items.KicadPCB,
+    ) {
+        const painter = new BoardPainter(this.renderer, layers, this.theme);
         painter.active_variant = this.#variant;
-        painter.net_colored = this.#net_colored;
+        painter.net_colored = this.#net_colored ? board : null;
         return painter;
     }
 
@@ -1112,9 +1185,9 @@ export class BoardViewer extends DocumentViewer<
         }
     }
 
-    protected override create_layer_set() {
-        const layers = new LayerSet(this.board, this.theme);
-        layers.net_colored = !!this.#net_colored;
+    protected override create_layer_set(board: board_items.KicadPCB) {
+        const layers = new LayerSet(board, this.theme);
+        layers.net_colored = this.#net_colored;
 
         for (const zone of layers.zone_layers())
             zone.opacity = ZONE_DEFAULT_OPACITY;

@@ -58,8 +58,8 @@ function ensure_wasm(): Promise<void> {
 }
 
 /**
- * Resolves once the wasm module has either loaded or failed. Only tests and
- * worker triangulation jobs wait on this -- synchronous callers just call
+ * Resolves once the wasm module has either loaded or failed. What can wait for
+ * it does (workers, painting a board ahead) -- synchronous callers just call
  * `triangulate` and get whichever implementation is ready.
  */
 export function triangulation_ready(): Promise<void> {

@@ -161,8 +161,6 @@ function get_shared_pool(): WorkerPool {
 const PARALLEL_PARSE_MIN_LENGTH = 4 * 1024 * 1024;
 const PARALLEL_PARSE_CHUNK_LENGTH = 3 * 1024 * 1024;
 const PARALLEL_PARSE_MAX_CHUNKS = 4;
-// Zone fills with at least this many points are triangulated in the pool.
-const ZONE_WORKER_MIN_POINTS = 5_000;
 
 function parallel_parse_chunks(length: number, pool_size: number): number {
     if (length < PARALLEL_PARSE_MIN_LENGTH) return 1;
@@ -786,16 +784,15 @@ export class Project extends EventTarget implements IDisposable {
      * and leave the triangles, and the outline, on each FilledPolygon for the
      * zone painter.
      * Done serially on the main thread during paint, EDA-04903's six planes
-     * cost 78-132 ms each even after strip triangulation. Fills below
-     * ZONE_WORKER_MIN_POINTS stay on the main thread: shipping them costs
-     * more than triangulating them. A failure here only means the painter
+     * cost 78-132 ms each even after strip triangulation. The others
+     * stay on the main thread (see FilledPolygon.is_prepared). A failure here only means the painter
      * triangulates as before.
      */
     async #prepare_zone_fills(doc: KicadPCB) {
         const fills: FilledPolygon[] = [];
         for (const zone of doc.zones) {
             for (const fill of zone.filled_polygons ?? []) {
-                if (fill.point_count >= ZONE_WORKER_MIN_POINTS) {
+                if (fill.is_prepared) {
                     fills.push(fill);
                 }
             }
