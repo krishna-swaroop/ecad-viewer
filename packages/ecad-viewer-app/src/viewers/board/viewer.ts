@@ -5,7 +5,6 @@
 */
 
 import type { CrossHightAble } from "../../base/cross_highlight_able";
-import { Logger } from "../../base/log";
 import { BBox, Matrix3, Vec2 } from "../../base/math";
 import { Renderer } from "../../graphics";
 import { WebGL2Renderer } from "../../graphics/webgl";
@@ -13,10 +12,8 @@ import type { BoardTheme } from "../../kicad";
 import * as board_items from "../../kicad/board";
 import { normalize_variant_name } from "../../kicad/board-variant-resolution";
 import {
-    BoardBBoxVisitor,
     type BoardInteractiveItem,
     Depth,
-    type NetProperty,
 } from "../../kicad/board_bbox_visitor";
 import type { KCBoardLayersPanelElement } from "../../kicanvas/elements/kc-board/layers-panel";
 import { DocumentViewer } from "../base/document-viewer";
@@ -42,12 +39,12 @@ import {
 } from "./net-label-painter";
 import type { CopperColorMode } from "./net-colors";
 import { BoardPainter } from "./painter";
+import { PickIndex } from "./pick-index";
 import { render_board_view, type BoardViewOptions } from "./board-view";
 import {
     diff_selection_copper_layers,
     type BoardDiffSelectionEntry,
 } from "./diff-layers";
-const log = new Logger("pcb:viewer");
 
 /** Of the fills; their outlines are drawn at a multiple of it. */
 export const ZONE_DEFAULT_OPACITY = 0.28;
@@ -420,7 +417,7 @@ export class BoardViewer extends DocumentViewer<
                 new KiCanvasSelectEvent({
                     item: {
                         net: this.board.getNetName(num),
-                        ...this.#net_info.get(num),
+                        ...this.#pick_index?.net_info.get(num),
                     },
                     previous: null,
                 }),
@@ -733,7 +730,7 @@ export class BoardViewer extends DocumentViewer<
             this.layers.highlighted_layer_names(),
         );
         return (item) => {
-            const interactive = this.#interactive_by_item.get(item);
+            const interactive = this.#pick_index?.by_item.get(item);
             if (interactive) return pickable(interactive);
             const layer = "layer" in item ? item.layer : null;
             if (!layer) return false;
@@ -748,7 +745,7 @@ export class BoardViewer extends DocumentViewer<
         const is_item_visible = this.#pick_filter();
 
         const check_depth = (depth: Depth) => {
-            const layer_items = this.#interactive.get(depth) ?? [];
+            const layer_items = this.#pick_index?.by_depth.get(depth) ?? [];
             if (layer_items.length)
                 for (const i of layer_items) {
                     if (i.contains(pos) && is_item_visible(i)) {
@@ -757,7 +754,7 @@ export class BoardViewer extends DocumentViewer<
                 }
         };
 
-        for (const [depth] of this.#interactive) {
+        for (const [depth] of this.#pick_index?.by_depth ?? []) {
             switch (depth) {
                 case Depth.GRAPHICS:
                     break;
@@ -793,7 +790,7 @@ export class BoardViewer extends DocumentViewer<
                 new KiCanvasSelectEvent({
                     item: {
                         net: this.board.getNetName(it.net),
-                        ...this.#net_info.get(it.net),
+                        ...this.#pick_index?.net_info.get(it.net),
                     },
                     previous: null,
                     intent: "crossprobe",
@@ -822,24 +819,14 @@ export class BoardViewer extends DocumentViewer<
     }
     override type: ViewerType = ViewerType.PCB;
 
-    #interactive: Map<Depth, BoardInteractiveItem[]> = new Map();
-    #interactive_by_item = new WeakMap<object, BoardInteractiveItem>();
-    #spatial_grid: Map<number, BoardInteractiveItem[]> | null = null;
-    #spatial_grid_origin_x = 0;
-    #spatial_grid_origin_y = 0;
-    #spatial_grid_cell = 1;
-    #spatial_grid_cols = 1;
-    #spatial_grid_rows = 1;
-    #spatial_overflow: BoardInteractiveItem[] = [];
-    #spatial_order = new WeakMap<BoardInteractiveItem, number>();
-
-    #net_info: Map<number, NetProperty>;
+    /** What can be picked on the board shown. */
+    #pick_index: PickIndex | null = null;
+    #prepared_index: PickIndex | null = null;
 
     #last_hover: BoardInteractiveItem | null = null;
     #last_probe: board_items.Pad | null = null;
 
     #highlighted_track = true;
-    #overlay_item_bounds = new Map<string, BBox>();
 
     set_highlighted_track(val: boolean) {
         this.#highlighted_track = val;
@@ -851,7 +838,7 @@ export class BoardViewer extends DocumentViewer<
      * need to enrich selection or overlay data with world-space bounds.
      */
     public overlay_item_bounds(uuid: string): BBox | undefined {
-        return this.#overlay_item_bounds.get(uuid);
+        return this.#pick_index?.bounds.get(uuid);
     }
 
     public get_host_view_state() {
@@ -1057,44 +1044,18 @@ export class BoardViewer extends DocumentViewer<
         return this.document;
     }
 
-    override async load(src: board_items.KicadPCB) {
-        try {
-            const visitor = new BoardBBoxVisitor();
-            visitor.visit(src);
-            this.#overlay_item_bounds.clear();
-
-            this.#interactive = new Map();
-            for (let k = Depth.START; k < Depth.END; k++)
-                this.#interactive.set(k, []);
-
-            this.#interactive_by_item = new WeakMap();
-            let min_x = Infinity;
-            let min_y = Infinity;
-            let max_x = -Infinity;
-            let max_y = -Infinity;
-            for (const e of visitor.interactive_items) {
-                this.#interactive.get(e.depth)?.push(e);
-                if (e.item) this.#interactive_by_item.set(e.item, e);
-                const bb = e.bbox;
-                if (bb && bb.valid) {
-                    if (bb.x < min_x) min_x = bb.x;
-                    if (bb.y < min_y) min_y = bb.y;
-                    if (bb.x2 > max_x) max_x = bb.x2;
-                    if (bb.y2 > max_y) max_y = bb.y2;
-                }
-                const uuid =
-                    e.item && "uuid" in e.item
-                        ? e.item.uuid
-                        : e.item && "tstamp" in e.item
-                          ? e.item.tstamp
-                          : undefined;
-                if (uuid) this.#overlay_item_bounds.set(uuid, e.item!.bbox);
-            }
-            this.#build_spatial_grid(min_x, min_y, max_x, max_y);
-            this.#net_info = visitor.net_info;
-        } catch (e) {
-            log.warn(`BoardBBoxVisitor error :${e}`);
+    /**
+     * Do what load() needs of a board but not its zone fills, ahead of time.
+     */
+    prepare(src: board_items.KicadPCB): PickIndex {
+        if (this.#prepared_index?.board !== src) {
+            this.#prepared_index = new PickIndex(src);
         }
+        return this.#prepared_index;
+    }
+
+    override async load(src: board_items.KicadPCB) {
+        this.#pick_index = this.prepare(src);
         await super.load(src);
     }
 
@@ -1102,7 +1063,7 @@ export class BoardViewer extends DocumentViewer<
         anchor: EcadOverlayAnchor,
     ): ResolvedOverlayAnchor | null {
         if (anchor.kind === "source-item") {
-            const bounds = this.#overlay_item_bounds.get(anchor.uuid);
+            const bounds = this.#pick_index?.bounds.get(anchor.uuid);
             return bounds
                 ? {
                       point: anchor.relativePoint
@@ -1222,153 +1183,8 @@ export class BoardViewer extends DocumentViewer<
         return null;
     }
 
-    #build_spatial_grid(
-        min_x: number,
-        min_y: number,
-        max_x: number,
-        max_y: number,
-    ) {
-        this.#spatial_overflow = [];
-        const width = max_x - min_x;
-        const height = max_y - min_y;
-        if (
-            !Number.isFinite(width) ||
-            !Number.isFinite(height) ||
-            width <= 0 ||
-            height <= 0
-        ) {
-            this.#spatial_grid = null;
-            return;
-        }
-        const target_cells = 64;
-        const cell = Math.max(width, height) / target_cells;
-        const cols = Math.max(1, Math.ceil(width / cell));
-        const rows = Math.max(1, Math.ceil(height / cell));
-        this.#spatial_grid_origin_x = min_x;
-        this.#spatial_grid_origin_y = min_y;
-        this.#spatial_grid_cell = cell;
-        this.#spatial_grid_cols = cols;
-        this.#spatial_grid_rows = rows;
-        const grid = new Map<number, BoardInteractiveItem[]>();
-
-        // Insert items in strict Depth + insertion order (START .. END-1) and
-        // record each item's global rank so bucket vs overflow ties preserve
-        // the exact picking precedence of the original linear scan.
-        const order = new WeakMap<BoardInteractiveItem, number>();
-        let nextOrder = 0;
-        for (let k = Depth.START; k < Depth.END; k++) {
-            const list = this.#interactive.get(k);
-            if (!list) continue;
-            for (const e of list) {
-                order.set(e, nextOrder++);
-                const bb = e.bbox;
-                if (!bb || !bb.valid) {
-                    this.#spatial_overflow.push(e);
-                    continue;
-                }
-                const c0 = Math.max(
-                    0,
-                    Math.min(cols - 1, Math.floor((bb.x - min_x) / cell)),
-                );
-                const c1 = Math.max(
-                    0,
-                    Math.min(cols - 1, Math.floor((bb.x2 - min_x) / cell)),
-                );
-                const r0 = Math.max(
-                    0,
-                    Math.min(rows - 1, Math.floor((bb.y - min_y) / cell)),
-                );
-                const r1 = Math.max(
-                    0,
-                    Math.min(rows - 1, Math.floor((bb.y2 - min_y) / cell)),
-                );
-                const span = (c1 - c0 + 1) * (r1 - r0 + 1);
-                if (span > 64) {
-                    // Large copper zones span most of the board; keep them in
-                    // the small overflow list instead of duplicating into 1000+ cells.
-                    this.#spatial_overflow.push(e);
-                    continue;
-                }
-                for (let r = r0; r <= r1; r++) {
-                    const rowOffset = r * cols;
-                    for (let c = c0; c <= c1; c++) {
-                        const key = rowOffset + c;
-                        let bucket = grid.get(key);
-                        if (!bucket) {
-                            bucket = [];
-                            grid.set(key, bucket);
-                        }
-                        bucket.push(e);
-                    }
-                }
-            }
-        }
-        this.#spatial_order = order;
-        this.#spatial_grid = grid;
-    }
-
     findInteractive(pos: Vec2) {
-        const visible_layers = this.#visible_layer_names();
-
-        const is_item_visible = (item: BoardInteractiveItem) => {
-            for (const layer of visible_layers)
-                if (item.is_on_layer(layer)) return true;
-
-            return false;
-        };
-
-        const grid = this.#spatial_grid;
-        if (grid) {
-            const c = Math.floor(
-                (pos.x - this.#spatial_grid_origin_x) / this.#spatial_grid_cell,
-            );
-            const r = Math.floor(
-                (pos.y - this.#spatial_grid_origin_y) / this.#spatial_grid_cell,
-            );
-            let best: BoardInteractiveItem | null = null;
-            let best_order = Number.POSITIVE_INFINITY;
-            if (
-                c >= 0 &&
-                c < this.#spatial_grid_cols &&
-                r >= 0 &&
-                r < this.#spatial_grid_rows
-            ) {
-                const bucket = grid.get(r * this.#spatial_grid_cols + c);
-                if (bucket) {
-                    for (const e of bucket) {
-                        if (e.contains(pos) && is_item_visible(e)) {
-                            best = e;
-                            best_order =
-                                this.#spatial_order.get(e) ??
-                                Number.POSITIVE_INFINITY;
-                            break;
-                        }
-                    }
-                }
-            }
-            for (const e of this.#spatial_overflow) {
-                const e_order =
-                    this.#spatial_order.get(e) ?? Number.POSITIVE_INFINITY;
-                if (e_order >= best_order) break;
-                if (e.contains(pos) && is_item_visible(e)) {
-                    best = e;
-                    best_order = e_order;
-                    break;
-                }
-            }
-            return best;
-        }
-
-        for (let k = Depth.START; k < Depth.END; k++) {
-            const v = this.#interactive.get(k);
-            if (!v) continue;
-            for (const e of v) {
-                if (e.contains(pos) && is_item_visible(e)) {
-                    return e;
-                }
-            }
-        }
-        return null;
+        return this.#pick_index?.find(pos, this.#visible_layer_names()) ?? null;
     }
 
     #visible_layer_names(): Set<string> {
@@ -1449,7 +1265,7 @@ export class BoardViewer extends DocumentViewer<
 
     protected override probe_bounds(index: string): BBox[] {
         const matches: BBox[] = [];
-        for (const item of this.#interactive.get(Depth.PAD) ?? []) {
+        for (const item of this.#pick_index?.by_depth.get(Depth.PAD) ?? []) {
             if (
                 item.item instanceof board_items.Pad &&
                 item.item.index === index

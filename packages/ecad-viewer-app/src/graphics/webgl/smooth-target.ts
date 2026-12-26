@@ -33,10 +33,12 @@ export class SmoothTarget implements IDisposable {
 
     /**
      * Draw into this target from now on, not into the canvas. False when the
-     * GPU has no room for it; the canvas is then still the one drawn into.
+     * GPU has no room for it, or there is nothing to draw into yet; the canvas
+     * is then still the one drawn into.
      */
     bind(width: number, height: number): boolean {
         const { gl } = this;
+        if (!width || !height) return false;
         if (width > this.#width || height > this.#height) {
             // An inset may be larger than the canvas in one direction only.
             const w = Math.max(width, this.#width);

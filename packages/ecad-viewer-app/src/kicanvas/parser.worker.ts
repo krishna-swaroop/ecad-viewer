@@ -4,8 +4,12 @@ import {
     triangulate_flat,
     triangulation_ready,
 } from "../graphics/webgl/triangulate";
-import { cull_segments, cull_triangles } from "../graphics/webgl/cull";
-import { zone_outline } from "../kicad/zone-outline";
+import {
+    cull_segments,
+    cull_triangles,
+    type CullRange,
+} from "../graphics/webgl/cull";
+import { zone_outline, type ZoneOutline } from "../kicad/zone-outline";
 
 /** A parsed file, and whether its text needs the CJK glyph set. */
 export type ParseResult = { pod: any; has_cjk: boolean };
@@ -16,6 +20,13 @@ const CJK =
 function has_cjk(content: string): boolean {
     return CJK.test(content);
 }
+
+/** A zone fill's triangles and edges, ready to be uploaded. */
+export type PreparedFill = {
+    triangles: Float32Array;
+    ranges?: CullRange[];
+    outline: ZoneOutline;
+};
 
 /** One parsed piece of a board. */
 export type ChunkResult = { chunk: BoardChunk; has_cjk: boolean };
@@ -69,33 +80,24 @@ export class ParserWorker {
     }
 
     /**
-     * Triangulate rings (interleaved xy) exactly as the WebGL tesselator
+     * Triangulate a ring (interleaved xy) exactly as the WebGL tesselator
      * would, so large zone fills are done here, in parallel, instead of one
-     * after another on the main thread during paint. Each ring's outline, for
-     * drawing its edge, comes with it. Results are transferred.
+     * after another on the main thread during paint. The ring's outline, for
+     * drawing its edge, comes with it. Both are grouped for culling, so that
+     * the renderer only has to upload them. The result is transferred.
      */
-    async prepare_fills(rings: Float64Array[]) {
+    async prepare_fill(ring: Float64Array): Promise<PreparedFill> {
         await triangulation_ready();
-        const out = rings.map((ring) => {
-            const triangles = triangulate_flat(ring);
-            const outline = zone_outline(ring);
-            // Grouped here, so that the renderer only has to upload them.
-            for (const level of outline) {
-                level.ranges = cull_segments(level.segments) ?? undefined;
-            }
-            return {
-                triangles,
-                ranges: cull_triangles(triangles) ?? undefined,
-                outline,
-            };
-        });
-        return transfer(
-            out,
-            out.flatMap(({ triangles, outline }) => [
-                triangles.buffer as ArrayBuffer,
-                ...outline.map((l) => l.segments.buffer as ArrayBuffer),
-            ]),
-        );
+        const triangles = triangulate_flat(ring);
+        const outline = zone_outline(ring);
+        for (const level of outline) {
+            level.ranges = cull_segments(level.segments) ?? undefined;
+        }
+        const ranges = cull_triangles(triangles) ?? undefined;
+        return transfer({ triangles, ranges, outline }, [
+            triangles.buffer as ArrayBuffer,
+            ...outline.map((l) => l.segments.buffer as ArrayBuffer),
+        ]);
     }
 
     parse_schematic(content: string): ParseResult {

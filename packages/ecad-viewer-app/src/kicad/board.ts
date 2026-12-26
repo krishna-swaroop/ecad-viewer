@@ -115,6 +115,13 @@ export class KicadPCB implements BoardNode {
     variants: BoardVariant[] = [];
     #net_names: Map<number, string> = new Map();
 
+    /**
+     * Settles once the project loader has prepared the large zone fills, in
+     * the background. Never rejects. Painting before it works, but does that
+     * work again and on the main thread.
+     */
+    prepared: Promise<void> = Promise.resolve();
+
     public getNetName(idx: number) {
         return this.#net_names.get(idx);
     }
