@@ -28,6 +28,7 @@ import {
     scan_sexpr_children,
     type List,
 } from "./tokenizer";
+import { CHUNK_END, chunk_end_at } from "./board_split";
 import { ecadPerfLog, isEcadPerfLogEnabled } from "./perf_log";
 
 function parseLayer(expr: Parseable): B.I_Layer {
@@ -289,7 +290,9 @@ function getPolySchema(start: string): CompiledSchema {
                     expr.length === 2 &&
                     (expr[1] as unknown) instanceof Float64Array
                 ) {
-                    return unpackCoordsToVec2(expr[1] as unknown as Float64Array);
+                    return unpackCoordsToVec2(
+                        expr[1] as unknown as Float64Array,
+                    );
                 }
                 const parsed = parse_with(expr as List, POLY_PTS_SCHEMA);
                 return (parsed as { items: any[] })?.["items"];
@@ -764,11 +767,7 @@ function parseZone(expr: Parseable): B.I_Zone {
     return parse_with(expr, ZONE_SCHEMA) as unknown as B.I_Zone;
 }
 
-function parseZoneStreamed(
-    src: string,
-    start: number,
-    end: number,
-): B.I_Zone {
+function parseZoneStreamed(src: string, start: number, end: number): B.I_Zone {
     const out: Record<string, any> = {};
     const defs = ZONE_SCHEMA.defs_map;
     const ok = scan_sexpr_children(
@@ -803,12 +802,18 @@ function parseZoneStreamed(
  * `parseMaybeAbsentBool(true)`: a bare `(dnp)` means true. Its writer always
  * spells `yes`/`no`, so this only matters for hand-edited files.
  */
-function maybeAbsentBool(obj: Record<string, any>, name: string, e: unknown): boolean {
+function maybeAbsentBool(
+    obj: Record<string, any>,
+    name: string,
+    e: unknown,
+): boolean {
     const value = (e as any[])[1];
     return value === undefined ? true : T.boolean(obj, name, value);
 }
 
-function parseFootprintVariantField(expr: Parseable): B.I_FootprintVariantField {
+function parseFootprintVariantField(
+    expr: Parseable,
+): B.I_FootprintVariantField {
     const parsed = parse_expr(
         expr,
         P.start("field"),
@@ -832,7 +837,11 @@ function parseFootprintVariant(expr: Parseable): B.I_FootprintVariant {
         name: parsed["name"] ?? "",
         fields: parsed["fields"] ?? [],
     };
-    for (const token of ["dnp", "exclude_from_bom", "exclude_from_pos_files"] as const) {
+    for (const token of [
+        "dnp",
+        "exclude_from_bom",
+        "exclude_from_pos_files",
+    ] as const) {
         if (parsed[token] !== undefined) variant[token] = parsed[token];
     }
     return variant;
@@ -846,7 +855,8 @@ function parseBoardVariant(expr: Parseable): B.I_BoardVariant {
         P.pair("description", T.string),
     );
     const variant: B.I_BoardVariant = { name: parsed["name"] ?? "" };
-    if (parsed["description"] !== undefined) variant.description = parsed["description"];
+    if (parsed["description"] !== undefined)
+        variant.description = parsed["description"];
     return variant;
 }
 
@@ -895,11 +905,7 @@ const FOOTPRINT_SCHEMA = compile_schema(
     ),
     P.collection("variants", "variant", T.item(parseFootprintVariant)),
     P.dict("properties", "property", T.string),
-    P.collection(
-        "properties_kicad_8",
-        "property",
-        T.item(parsePropertyKicad8),
-    ),
+    P.collection("properties_kicad_8", "property", T.item(parsePropertyKicad8)),
     P.collection("drawings", "fp_line", T.item(parse_fp_Line)),
     P.collection("drawings", "fp_circle", T.item(parse_fp_Circle)),
     P.collection("drawings", "fp_arc", T.item(parse_fp_Arc)),
@@ -1024,6 +1030,23 @@ const BOARD_SCHEMA = compile_schema(
     P.collection("groups", "group", T.item(parseGroup)),
 );
 
+/** The fields that hold a board's items, of which it may have very many. */
+const ITEM_FIELDS = new Set([
+    "footprints",
+    "zones",
+    "segments",
+    "vias",
+    "drawings",
+    "groups",
+]);
+
+/** What BoardParser.parseChunk() found in one piece of a board. */
+export interface BoardChunk {
+    pod: B.I_KicadPCB;
+    /** Its other expressions, in file order, unless it is the first piece. */
+    rest: { tag: string; expr: List }[];
+}
+
 export class BoardParser {
     /**
      * Parse a `.kicad_mod` file into one footprint.
@@ -1049,29 +1072,8 @@ export class BoardParser {
         // unreferenced top-level blocks (e.g. KiCad 9 `(embedded_files ...)`
         // base64 blobs) in O(1) memory.
         const out: Record<string, any> = {};
-        const defs = BOARD_SCHEMA.defs_map;
         try {
-            const streamed = scan_sexpr_children(
-                text,
-                0,
-                text.length,
-                "kicad_pcb",
-                (tag, cStart, cEnd) => {
-                    if (tag === "zone") {
-                        const list = out["zones"] ?? [];
-                        list.push(parseZoneStreamed(text, cStart, cEnd));
-                        out["zones"] = list;
-                        return;
-                    }
-                    const def = defs.get(tag);
-                    if (!def) return; // skips embedded_files & unknown blocks with 0 allocs
-                    const child = listify_range(text, cStart, cEnd, true)[0];
-                    if (child !== undefined) {
-                        out[def.name] = def.fn(out, def.name, child);
-                    }
-                },
-            );
-            if (streamed) {
+            if (stream_board(text, out)) {
                 if (want_breakdown) {
                     const t1 = performance.now();
                     ecadPerfLog(
@@ -1090,4 +1092,77 @@ export class BoardParser {
             expr.length === 1 && Array.isArray(expr[0]) ? expr[0] : expr;
         return parse_with(root, BOARD_SCHEMA) as unknown as B.I_KicadPCB;
     }
+
+    /**
+     * Parse one piece from split_board_text(). Null when the piece is not a
+     * whole number of items; the pieces are then of no use.
+     */
+    public parseChunk(text: string, first: boolean): BoardChunk | null {
+        const out: Record<string, any> = {};
+        const rest: BoardChunk["rest"] = [];
+        let ended = false;
+        try {
+            const streamed = stream_board(text, out, (tag, expr, start) => {
+                if (tag === CHUNK_END) ended = start === chunk_end_at(text);
+                else if (first) return false;
+                else rest.push({ tag, expr: expr() });
+                return true;
+            });
+            if (!streamed || !ended) return null;
+        } finally {
+            release_pts_scratch();
+        }
+        return { pod: out as unknown as B.I_KicadPCB, rest };
+    }
+
+    /**
+     * What parsing the whole board would have returned, from its pieces in
+     * order. Uses up the first one.
+     */
+    public mergeChunks(chunks: BoardChunk[]): B.I_KicadPCB {
+        const merged = chunks[0]!.pod as unknown as Record<string, any>;
+        for (const { pod, rest } of chunks.slice(1)) {
+            for (const [name, items] of Object.entries(pod)) {
+                merged[name] = merged[name]?.concat(items) ?? items;
+            }
+            for (const { tag, expr } of rest) parse_child(merged, tag, expr);
+        }
+        return merged as unknown as B.I_KicadPCB;
+    }
+}
+
+function parse_child(out: Record<string, any>, tag: string, expr: List) {
+    const def = BOARD_SCHEMA.defs_map.get(tag);
+    if (def) out[def.name] = def.fn(out, def.name, expr);
+}
+
+/**
+ * Parse the children of `(kicad_pcb ...)` into `out`, one at a time. Those
+ * that are not items go to `other` first, if given, which returns whether it
+ * took them. False when `text` is not one such list.
+ */
+function stream_board(
+    text: string,
+    out: Record<string, any>,
+    other?: (tag: string, expr: () => List, start: number) => boolean,
+): boolean {
+    return scan_sexpr_children(
+        text,
+        0,
+        text.length,
+        "kicad_pcb",
+        (tag, start, end) => {
+            if (tag === "zone") {
+                (out["zones"] ??= []).push(parseZoneStreamed(text, start, end));
+                return;
+            }
+            const def = BOARD_SCHEMA.defs_map.get(tag);
+            // Skips embedded_files & unknown blocks with 0 allocs.
+            if (!def && !(other && tag === CHUNK_END)) return;
+            const expr = () => listify_range(text, start, end, true)[0] as List;
+            if (!ITEM_FIELDS.has(def?.name ?? "") && other?.(tag, expr, start))
+                return;
+            if (def) parse_child(out, tag, expr());
+        },
+    );
 }

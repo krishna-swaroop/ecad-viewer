@@ -16,7 +16,11 @@ import {
     NetclassTable,
     type SchematicNetclassMembers,
 } from "../kicad/netclass";
-import { merge_board_pods, parse_drawing_sheet } from "kicad-parser";
+import {
+    BoardParser,
+    parse_drawing_sheet,
+    split_board_text,
+} from "kicad-parser";
 import * as Comlink from "comlink";
 import {
     BoardBomItemVisitor,
@@ -48,6 +52,7 @@ import {
     KICAD_WKS_EXT,
 } from "./file_ext";
 import { ParseCache } from "./parse_cache";
+import type { ChunkResult, ParseResult } from "./parser.worker";
 import { WorkerPool } from "./worker_pool";
 import { ecadPerfLog, formatBytes, isEcadPerfLogEnabled } from "./perf_log";
 
@@ -150,36 +155,29 @@ function get_shared_pool(): WorkerPool {
     return _shared_pool;
 }
 
-// A board at least this large is split into self-contained chunks parsed in
-// parallel on the pool (kicad-parser's board_split.ts), about one chunk per
-// PARALLEL_PARSE_CHUNK_BYTES and never more than PARALLEL_PARSE_MAX_CHUNKS.
-// Cold loads in Chrome: EDA-04903 (56.8 MB, 4 chunks) 3835 -> 2997 ms and
-// jumperless_v5r7 (26.7 MB, 3 chunks) 1908 -> 1655 ms. At 16.4 MB
-// (speedy_processing_module, 2 chunks) the worker saved only 50 ms, within
-// run-to-run noise, so smaller boards keep the single parse.
-const PARALLEL_PARSE_MIN_BYTES = 20 * 1024 * 1024;
+// A board at least this large is parsed in several pieces at once, of about
+// PARALLEL_PARSE_CHUNK_LENGTH characters or more, on up to
+// PARALLEL_PARSE_MAX_CHUNKS workers.
+const PARALLEL_PARSE_MIN_LENGTH = 4 * 1024 * 1024;
+const PARALLEL_PARSE_CHUNK_LENGTH = 3 * 1024 * 1024;
+const PARALLEL_PARSE_MAX_CHUNKS = 4;
 // Zone fills with at least this many points are triangulated in the pool.
 const ZONE_WORKER_MIN_POINTS = 5_000;
-const PARALLEL_PARSE_CHUNK_BYTES = 12 * 1024 * 1024;
-const PARALLEL_PARSE_MAX_CHUNKS = 4;
 
-function parallel_parse_chunks(bytes: number, pool_size: number): number {
-    if (bytes < PARALLEL_PARSE_MIN_BYTES) return 1;
+function parallel_parse_chunks(length: number, pool_size: number): number {
+    if (length < PARALLEL_PARSE_MIN_LENGTH) return 1;
     return Math.max(
         1,
         Math.min(
             PARALLEL_PARSE_MAX_CHUNKS,
             pool_size,
-            Math.ceil(bytes / PARALLEL_PARSE_CHUNK_BYTES),
+            Math.ceil(length / PARALLEL_PARSE_CHUNK_LENGTH),
         ),
     );
 }
 
-// Parse de-duplication + result cache, keyed on a hash of the full content
-// (sampling a few characters is not safe for two revisions of the same file)
-// and budgeted by source bytes -- see parse_cache.ts.
+// Parses shared by every Project on the page; see parse_cache.ts.
 const _parse_cache = new ParseCache(24, 32 * 1024 * 1024);
-const _PARSER_CACHE_VERSION = "kicad-parser-v2";
 
 export type EcadParserPerfSnapshot = {
     cacheHits: number;
@@ -191,59 +189,6 @@ export function getParserPerfSnapshot(): EcadParserPerfSnapshot {
         cacheHits: _parse_cache.hits,
         parserInvocations: _parse_cache.misses,
     };
-}
-
-/**
- * The parse cache key. A SHA-256 of the file's UTF-8 bytes where the browser
- * offers crypto.subtle (secure contexts: https or localhost) -- it runs off
- * the main thread, where a JS hash of a 56.8 MB board cost ~86 ms -- and two
- * 32-bit FNV-1a streams over the text otherwise.
- */
-async function _parse_key(
-    filename: string,
-    bytes: Uint8Array,
-    content: string,
-): Promise<string> {
-    const subtle = globalThis.crypto?.subtle;
-    if (subtle) {
-        try {
-            const digest = new Uint8Array(
-                await subtle.digest("SHA-256", bytes as BufferSource),
-            );
-            let hex = "";
-            for (const b of digest) hex += b.toString(16).padStart(2, "0");
-            return `${_PARSER_CACHE_VERSION}:${filename}:sha256:${hex}`;
-        } catch {
-            // Fall through to the JS hash.
-        }
-    }
-    let first = 0x811c9dc5;
-    let second = 0x9e3779b9;
-    for (let index = 0; index < content.length; index++) {
-        const code = content.charCodeAt(index);
-        first = Math.imul(first ^ code, 0x01000193);
-        second = Math.imul(second ^ (code + index), 0x85ebca6b);
-    }
-    return `${_PARSER_CACHE_VERSION}:${filename}:${content.length}:${(
-        first >>> 0
-    ).toString(16)}:${(second >>> 0).toString(16)}`;
-}
-
-/**
- * Parse once per distinct file. The key is computed before the cache is
- * consulted, and the entry is set synchronously after that, so concurrent
- * loads of the same file still share one parse. `bytes` must not be
- * transferred until this has computed the key -- `run` is only called after.
- */
-async function dedup_parse<T>(
-    filename: string,
-    bytes: Uint8Array,
-    content: string,
-    run: () => Promise<T>,
-): Promise<T> {
-    const key = await _parse_key(filename, bytes, content);
-    if (_parse_cache.has(key)) ecadPerfLog(`cache=hit  ${filename}`);
-    return _parse_cache.get_or_run(key, bytes.byteLength, run);
 }
 
 export class Project extends EventTarget implements IDisposable {
@@ -914,8 +859,47 @@ export class Project extends EventTarget implements IDisposable {
         }
     }
 
+    /** Parse a board on the pool, in several pieces at once if it is large. */
+    async #parse_board(content: string): Promise<ParseResult> {
+        const perf = isEcadPerfLogEnabled();
+        const texts = split_board_text(
+            content,
+            parallel_parse_chunks(content.length, this._pool.size),
+        );
+        if (texts.length) {
+            // A piece cut in the wrong place may also fail to parse. If the
+            // board itself is broken, parsing it whole gives the right error.
+            const results = await Promise.all(
+                texts.map((text, i) =>
+                    this._pool.run(async (worker) => {
+                        if (perf) await worker.set_perf_log(true);
+                        return worker.parse_board_chunk(text, i === 0);
+                    }),
+                ),
+            ).catch((): (ChunkResult | null)[] => []);
+            const parts = results.filter((r): r is ChunkResult => r !== null);
+            if (parts.length === texts.length) {
+                ecadPerfLog(`parallel parse  chunks=${parts.length}`);
+                return {
+                    pod: new BoardParser().mergeChunks(
+                        parts.map(({ chunk }) => chunk),
+                    ),
+                    // The worker reports whether the text needs the full
+                    // glyph set, so that this scan is not done here.
+                    has_cjk: parts.some((part) => part.has_cjk),
+                };
+            }
+            log.warn("Could not parse the board in pieces; parsing it whole");
+        }
+        return this._pool.run(async (worker) => {
+            if (perf) await worker.set_perf_log(true);
+            return worker.parse_board(content);
+        });
+    }
+
     async _load_blob(blob: EcadBlob) {
-        const file_content = blob.content;
+        // A byte order mark is not part of the text.
+        const file_content = blob.content.replace(/^\uFEFF/, "");
 
         if (this._files_by_name.has(blob.filename)) {
             return this._files_by_name.get(blob.filename);
@@ -927,55 +911,19 @@ export class Project extends EventTarget implements IDisposable {
         const perf = this.#perf_accum;
         const t_worker0 = perf ? performance.now() : 0;
 
-        const bytes = new TextEncoder().encode(blob.content);
-        // The worker reports whether the text has CJK characters (it needs
-        // the full glyph set), so that scan stays off the main thread and is
-        // cached with the parse.
-        const parsed = await dedup_parse(
-            blob.filename,
-            bytes,
+        if (_parse_cache.has(filename, file_content)) {
+            ecadPerfLog(`cache=hit  ${filename}`);
+        }
+        const parsed = await _parse_cache.get_or_run(
+            filename,
             file_content,
-            async () => {
-                const buffer = bytes.buffer as ArrayBuffer;
-                const k = is_pcb
-                    ? parallel_parse_chunks(buffer.byteLength, this._pool.size)
-                    : 1;
-                if (k > 1) {
-                    const chunks = await this._pool.run((worker) =>
-                        worker.split_board(
-                            Comlink.transfer(buffer, [buffer]),
-                            k,
-                        ),
-                    );
-                    const pods = await Promise.all(
-                        chunks.map((chunk) =>
-                            this._pool.run(async (worker) => {
-                                if (perf) await worker.set_perf_log(true);
-                                return worker.parse_board(
-                                    Comlink.transfer(chunk, [chunk]),
-                                );
-                            }),
-                        ),
-                    );
-                    if (perf) {
-                        ecadPerfLog(
-                            `parallel parse  ${filename}  chunks=${chunks.length}`,
-                        );
-                    }
-                    return {
-                        pod: merge_board_pods(pods.map((p) => p.pod)),
-                        has_cjk: pods.some((p) => p.has_cjk),
-                    };
-                }
-                return this._pool.run(async (worker) => {
-                    if (perf) await worker.set_perf_log(true);
-                    return is_pcb
-                        ? worker.parse_board(Comlink.transfer(buffer, [buffer]))
-                        : worker.parse_schematic(
-                              Comlink.transfer(buffer, [buffer]),
-                          );
-                });
-            },
+            () =>
+                is_pcb
+                    ? this.#parse_board(file_content)
+                    : this._pool.run(async (worker) => {
+                          if (perf) await worker.set_perf_log(true);
+                          return worker.parse_schematic(file_content);
+                      }),
         );
 
         const pod = parsed.pod;
@@ -1057,8 +1005,8 @@ export class Project extends EventTarget implements IDisposable {
         }
         this._files_by_name.set(filename, doc);
         // A board or schematic is fully parsed by now and is never re-read
-        // from its text, so it is not kept: that held a second copy of every
-        // file -- 57 MB of heap for EDA-04903.
+        // from its text, so the project does not keep it. The parse cache
+        // does for smaller files, within its budget.
         return doc;
     }
 
