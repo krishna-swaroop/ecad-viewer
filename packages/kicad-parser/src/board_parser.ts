@@ -28,7 +28,7 @@ import {
     scan_sexpr_children,
     type List,
 } from "./tokenizer";
-import { CHUNK_END } from "./board_split";
+import { CHUNK_END, chunk_end_at } from "./board_split";
 import { ecadPerfLog, isEcadPerfLogEnabled } from "./perf_log";
 
 function parseLayer(expr: Parseable): B.I_Layer {
@@ -1102,8 +1102,8 @@ export class BoardParser {
         const rest: BoardChunk["rest"] = [];
         let ended = false;
         try {
-            const streamed = stream_board(text, out, (tag, expr) => {
-                if (tag === CHUNK_END) ended = true;
+            const streamed = stream_board(text, out, (tag, expr, start) => {
+                if (tag === CHUNK_END) ended = start === chunk_end_at(text);
                 else if (first) return false;
                 else rest.push({ tag, expr: expr() });
                 return true;
@@ -1144,7 +1144,7 @@ function parse_child(out: Record<string, any>, tag: string, expr: List) {
 function stream_board(
     text: string,
     out: Record<string, any>,
-    other?: (tag: string, expr: () => List) => boolean,
+    other?: (tag: string, expr: () => List, start: number) => boolean,
 ): boolean {
     return scan_sexpr_children(
         text,
@@ -1160,7 +1160,8 @@ function stream_board(
             // Skips embedded_files & unknown blocks with 0 allocs.
             if (!def && !(other && tag === CHUNK_END)) return;
             const expr = () => listify_range(text, start, end, true)[0] as List;
-            if (!ITEM_FIELDS.has(def?.name ?? "") && other?.(tag, expr)) return;
+            if (!ITEM_FIELDS.has(def?.name ?? "") && other?.(tag, expr, start))
+                return;
             if (def) parse_child(out, tag, expr());
         },
     );

@@ -97,6 +97,15 @@ describe("split_board_text + parseChunk + mergeChunks", () => {
         }
     });
 
+    it("is not misled by its own mark in a file", () => {
+        const start = "(kicad_pcb\n\t(prism_chunk_end)\n\t(net 1 ";
+        const end = "\n(prism_chunk_end))";
+        const parser = new BoardParser();
+        expect(parser.parseChunk(`${start}"A")${end}`, true)).not.toBeNull();
+        // Cut inside a string, which takes in the real mark.
+        expect(parser.parseChunk(`${start}"A${end}`, true)).toBeNull();
+    });
+
     it("refuses a board that closes early", () => {
         const items = [1, 2, 3, 4].map((n) => `\t${SEGMENT(n)}\n`);
         items[1] += ")";

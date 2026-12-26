@@ -898,7 +898,8 @@ export class Project extends EventTarget implements IDisposable {
     }
 
     async _load_blob(blob: EcadBlob) {
-        const file_content = blob.content;
+        // A byte order mark is not part of the text.
+        const file_content = blob.content.replace(/^\uFEFF/, "");
 
         if (this._files_by_name.has(blob.filename)) {
             return this._files_by_name.get(blob.filename);
@@ -1004,8 +1005,8 @@ export class Project extends EventTarget implements IDisposable {
         }
         this._files_by_name.set(filename, doc);
         // A board or schematic is fully parsed by now and is never re-read
-        // from its text, so it is not kept: that held a second copy of every
-        // file -- 57 MB of heap for EDA-04903.
+        // from its text, so the project does not keep it. The parse cache
+        // does for smaller files, within its budget.
         return doc;
     }
 

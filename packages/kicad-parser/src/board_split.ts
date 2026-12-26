@@ -12,6 +12,10 @@
 /** Closes every piece. Not reached when the piece ends inside an item. */
 export const CHUNK_END = "prism_chunk_end";
 
+/** Where the mark that closes a piece starts. */
+export const chunk_end_at = (piece: string) =>
+    piece.length - `(${CHUNK_END}))`.length;
+
 /** The start of a line that holds a top-level item every board has. */
 const ITEM_LINE =
     /\n(\t| {1,8})\((?:general|paper|layers|setup|net|footprint|module|segment)\b/;
