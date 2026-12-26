@@ -50,24 +50,6 @@ import pill_vert_shader_src from "./pill.vert.glsl";
  */
 class Tesselator {
     /**
-     * Populate an array with repeated copies of the given color
-     */
-    static populate_color_data(
-        dest: Float32Array,
-        color: Color,
-        offset: number,
-        length: number,
-    ) {
-        if (!color) {
-            color = new Color(1, 0, 0, 1);
-        }
-        const color_data = color.to_array();
-        for (let i = 0; i < length; i++) {
-            dest[offset + i] = color_data[i % color_data.length]!;
-        }
-    }
-
-    /**
      * Convert a point cloud polygon into an array of triangles.
      * Populates this.vertices with the triangles and clears this.points.
      */
@@ -320,7 +302,12 @@ export class PolygonSet implements IDisposable {
         this.shader = shader;
         this.vao = new VertexArray(gl);
         this.position_buf = this.vao.buffer(this.shader["a_position"], 2);
-        this.color_buf = this.vao.buffer(this.shader["a_color"], 4);
+        this.color_buf = this.vao.buffer(
+            this.shader["a_color"],
+            4,
+            gl.UNSIGNED_BYTE,
+            true,
+        );
         this.vertex_count = 0;
     }
 
@@ -370,33 +357,28 @@ export class PolygonSet implements IDisposable {
         const total_vertices = total_vertex_data_length / 2;
 
         const vertex_data = new Float32Array(total_vertex_data_length);
-        const color_data = new Float32Array(total_vertices * 4);
+        const color_data = new Uint32Array(total_vertices);
 
         let vertex_data_idx = 0;
-        let color_data_idx = 0;
         for (const polygon of polygons) {
             starts.push(vertex_data_idx / 2);
             if (polygon.vertices == null) {
                 continue;
             }
 
-            const polygon_vertex_count = polygon.vertices.length / 2;
-
+            const first = vertex_data_idx / 2;
             vertex_data.set(polygon.vertices, vertex_data_idx);
             vertex_data_idx += polygon.vertices.length;
-
-            Tesselator.populate_color_data(
-                color_data,
-                polygon.color as Color,
-                color_data_idx,
-                polygon_vertex_count * 4,
+            color_data.fill(
+                pack_color(polygon.color),
+                first,
+                vertex_data_idx / 2,
             );
-            color_data_idx += polygon_vertex_count * 4;
         }
 
         // Large polygon sets (plane fills) are culled per triangle: one plane
         // is one polygon, so polygon-level cells could never skip it.
-        const triangle_ranges = cull_triangles(vertex_data, color_data, 4);
+        const triangle_ranges = cull_triangles(vertex_data, color_data);
         if (triangle_ranges) this.ranges = triangle_ranges;
         this.position_buf.set(vertex_data);
         this.color_buf.set(color_data);
