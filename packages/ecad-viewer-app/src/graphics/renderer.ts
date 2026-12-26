@@ -441,6 +441,7 @@ export abstract class Renderer implements IDisposable {
                     if (y > max_y) max_y = y;
                 }
                 polygon.vertices = out;
+                polygon.ranges = undefined;
                 polygon.bbox = BBox.from_corners(min_x, min_y, max_x, max_y);
             }
             if (this.#current_bbox) {

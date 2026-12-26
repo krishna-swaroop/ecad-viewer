@@ -217,7 +217,7 @@ export const TARGET_TRIANGLES_PER_CELL = 512;
  */
 export function cull_triangles(
     positions: Float32Array,
-    colors: Uint32Array,
+    colors?: Uint32Array,
 ): CullRange[] | null {
     const ranges = cull_shapes(positions, 3, colors, 3);
     // Counted in vertices, as triangle lists are drawn.
@@ -236,7 +236,7 @@ export function cull_triangles(
  */
 export function cull_segments(
     segments: Float32Array,
-    colors: Uint32Array,
+    colors?: Uint32Array,
 ): CullRange[] | null {
     return cull_shapes(segments, 2, colors, 1);
 }
@@ -248,7 +248,7 @@ export function cull_segments(
 function cull_shapes(
     positions: Float32Array,
     points: 2 | 3,
-    data: Uint32Array,
+    data: Uint32Array | undefined,
     data_stride: number,
 ): CullRange[] | null {
     const stride = points * 2;
@@ -297,7 +297,7 @@ function cull_shapes(
     const starts = counts.slice(0, grid * grid);
     const next = starts.slice();
     const pos = positions.slice();
-    const old = data.slice();
+    const old = data?.slice();
     for (let t = 0; t < shapes; t++) {
         const d = next[cells[t]!]!++;
         // Element by element: a subarray() per shape costs far more.
@@ -305,6 +305,7 @@ function cull_shapes(
         for (let from = t * stride; from < (t + 1) * stride; from++) {
             positions[to++] = pos[from]!;
         }
+        if (!data || !old) continue;
         to = d * data_stride;
         for (let from = t * data_stride; from < (t + 1) * data_stride; from++) {
             data[to++] = old[from]!;

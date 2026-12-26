@@ -4,6 +4,7 @@
     Full text available at: https://opensource.org/licenses/MIT
 */
 
+import type { CullRange } from "../graphics/webgl/cull";
 import { zone_outline, type ZoneOutline } from "./zone-outline";
 import type { CrossHightAble } from "../base/cross_highlight_able";
 import {
@@ -1683,6 +1684,9 @@ export class FilledPolygon extends Poly {
 
     /** Bounds of `points`, set with `triangles`. */
     triangles_bbox?: BBox;
+
+    /** How `triangles` are grouped for culling, set with them. */
+    triangles_ranges?: CullRange[];
 
     #outline?: ZoneOutline;
 

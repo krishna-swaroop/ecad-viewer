@@ -12,6 +12,7 @@
 
 import { Angle, BBox, Vec2 } from "../base/math";
 import { Color } from "../base/color";
+import type { CullRange } from "./webgl/cull";
 
 type OptionalDefaultColor = Color | false | null;
 
@@ -116,6 +117,13 @@ export class Polygon {
     bbox?: BBox;
 
     /**
+     * Set when `vertices` are already grouped for culling. The renderer then
+     * keeps them on the GPU once, however many layers draw them, so the array
+     * must not change afterwards.
+     */
+    ranges?: CullRange[];
+
+    /**
      * A polygon already triangulated: interleaved xy triangle vertices and
      * their bounds, with no point list. Saves building and transforming a
      * point array that nothing would read (large zone fills: 150k points).
@@ -124,10 +132,12 @@ export class Polygon {
         vertices: Float32Array,
         bbox: BBox,
         color: OptionalDefaultColor,
+        ranges?: CullRange[],
     ): Polygon {
         const polygon = new Polygon([], color);
         polygon.vertices = vertices;
         polygon.bbox = bbox;
+        polygon.ranges = ranges;
         return polygon;
     }
 
@@ -154,6 +164,16 @@ export class Polygon {
     }
 }
 
+/** The edges of an area at one level of detail. */
+export interface OutlineLevel {
+    /** Largest distance from the exact edges, in world units. */
+    tolerance: number;
+    /** Segments as x1, y1, x2, y2. */
+    segments: Float32Array;
+    /** Set when `segments` are already grouped for culling. */
+    ranges?: CullRange[];
+}
+
 /**
  * Thin edges of an area, as wide on screen at any zoom. Drawn above the rest
  * of its layer, so that an area and its edge can each have an opacity.
@@ -161,12 +181,13 @@ export class Polygon {
 export class Outline {
     /**
      * @param levels - the same edges at rising tolerances, finest first; see
-     *     kicad/zone-outline.ts
+     *     kicad/zone-outline.ts. When the first has `ranges`, the renderer
+     *     shares them between layers, as it does Polygon.ranges
      * @param bbox - bounds of the edges
      * @param color - stroke color
      */
     constructor(
-        public levels: { tolerance: number; segments: Float32Array }[],
+        public levels: OutlineLevel[],
         public bbox: BBox,
         public color: OptionalDefaultColor,
     ) {}

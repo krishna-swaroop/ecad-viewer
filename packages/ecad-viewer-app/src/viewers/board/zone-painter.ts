@@ -60,6 +60,7 @@ export class ZonePainter extends BoardItemPainter {
                         p.triangles,
                         p.triangles_bbox,
                         color,
+                        p.triangles_ranges,
                     ),
                 );
                 continue;

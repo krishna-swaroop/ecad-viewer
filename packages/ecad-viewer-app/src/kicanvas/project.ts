@@ -138,13 +138,7 @@ function max_worker_count_for_device(): number {
     // spike RAM during parallel parsing.
     const memGb = (navigator as { deviceMemory?: number }).deviceMemory;
     const ramCap =
-        typeof memGb === "number"
-            ? memGb <= 4
-                ? 2
-                : memGb <= 8
-                  ? 3
-                  : 4
-            : 4;
+        typeof memGb === "number" ? (memGb <= 4 ? 2 : memGb <= 8 ? 3 : 4) : 4;
     return Math.max(1, Math.min(cores, ramCap));
 }
 
@@ -365,8 +359,7 @@ export class Project extends EventTarget implements IDisposable {
     set_schematic_netclasses(
         entries: readonly SchematicNetclassMembers[],
     ): boolean {
-        const fingerprint =
-            entries.length === 0 ? "" : JSON.stringify(entries);
+        const fingerprint = entries.length === 0 ? "" : JSON.stringify(entries);
         if (fingerprint === this.#netclass_fingerprint) {
             return false;
         }
@@ -898,6 +891,7 @@ export class Project extends EventTarget implements IDisposable {
                     );
                     group.forEach((i, j) => {
                         fills[i]!.triangles = prepared[j]!.triangles;
+                        fills[i]!.triangles_ranges = prepared[j]!.ranges;
                         fills[i]!.outline = prepared[j]!.outline;
                         fills[i]!.triangles_bbox = fills[i]!.bbox;
                     });
@@ -908,6 +902,7 @@ export class Project extends EventTarget implements IDisposable {
             for (const fill of fills) {
                 fill.triangles = undefined;
                 fill.triangles_bbox = undefined;
+                fill.triangles_ranges = undefined;
                 fill.outline = undefined;
             }
         }
