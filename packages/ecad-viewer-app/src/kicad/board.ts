@@ -1592,6 +1592,9 @@ export class Poly extends GraphicItem {
     }
 }
 
+/** Shipping a fill smaller than this costs more than triangulating it. */
+const PREPARED_FILL_MIN_POINTS = 5_000;
+
 /**
  * A zone's fill. Fills are by far the largest point lists on a board
  * (EDA-04903: 929k points over 143 fills), and held as one Vec2 per point
@@ -1625,6 +1628,11 @@ export class FilledPolygon extends Poly {
             }
             this.#coords = coords;
         }
+    }
+
+    /** Whether a board's load triangulates this in a worker, being large. */
+    get is_prepared(): boolean {
+        return this.point_count >= PREPARED_FILL_MIN_POINTS;
     }
 
     /** Number of points, without building them. */
