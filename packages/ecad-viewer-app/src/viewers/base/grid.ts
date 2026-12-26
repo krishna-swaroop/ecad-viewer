@@ -143,6 +143,7 @@ export class Grid {
             );
         }
 
+        this.layer.graphics?.dispose();
         this.layer.graphics = this.gfx.end_layer();
     }
 }

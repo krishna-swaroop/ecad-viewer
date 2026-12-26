@@ -4,6 +4,7 @@ import {
     triangulate_flat,
     triangulation_ready,
 } from "../graphics/webgl/triangulate";
+import { cull_segments, cull_triangles } from "../graphics/webgl/cull";
 import { zone_outline } from "../kicad/zone-outline";
 
 /** A parsed file, and whether its text needs the CJK glyph set. */
@@ -80,10 +81,19 @@ export class ParserWorker {
      */
     async prepare_fills(rings: Float64Array[]) {
         await triangulation_ready();
-        const out = rings.map((ring) => ({
-            triangles: triangulate_flat(ring),
-            outline: zone_outline(ring),
-        }));
+        const out = rings.map((ring) => {
+            const triangles = triangulate_flat(ring);
+            const outline = zone_outline(ring);
+            // Grouped here, so that the renderer only has to upload them.
+            for (const level of outline) {
+                level.ranges = cull_segments(level.segments) ?? undefined;
+            }
+            return {
+                triangles,
+                ranges: cull_triangles(triangles) ?? undefined,
+                outline,
+            };
+        });
         return transfer(
             out,
             out.flatMap(({ triangles, outline }) => [

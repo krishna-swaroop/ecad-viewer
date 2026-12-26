@@ -10,7 +10,13 @@ import { RenderLayer, Renderer } from "../renderer";
 import { Arc, Circle, Outline, Polygon, Polyline } from "../shapes";
 import type { ShaderProgram } from "./helpers";
 import { SmoothTarget } from "./smooth-target";
-import { PillSet, PolygonSet, PrimitiveSet, ShaderTypes } from "./vector";
+import {
+    PillSet,
+    PolygonSet,
+    PrimitiveSet,
+    SharedGeometry,
+    ShaderTypes,
+} from "./vector";
 
 /**
  * WebGL2-based renderer
@@ -35,6 +41,9 @@ export class WebGL2Renderer extends Renderer {
 
     /** WebGL backend */
     gl?: WebGL2RenderingContext;
+
+    /** What several layers draw but the GPU holds once. */
+    readonly shared_geometry = new SharedGeometry();
 
     #shader_programs: Map<ShaderTypes, ShaderProgram> = new Map();
 
@@ -89,7 +98,8 @@ export class WebGL2Renderer extends Renderer {
     override dispose() {
         this.#size_observer?.disconnect();
         this.#size_observer = undefined;
-        for (const layer of this.layers) {
+        // A copy: each layer takes itself off the list.
+        for (const layer of [...this.#layers]) {
             layer.dispose();
         }
         this.#smooth_target?.dispose();
@@ -232,7 +242,12 @@ export class WebGL2Renderer extends Renderer {
         this.#active_layer = new WebGL2RenderLayer(
             this,
             name,
-            new PrimitiveSet(this.gl, this.#shader_programs, this),
+            new PrimitiveSet(
+                this.gl,
+                this.#shader_programs,
+                this,
+                this.shared_geometry,
+            ),
         );
     }
 

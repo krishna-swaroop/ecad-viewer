@@ -198,6 +198,7 @@ export class DocumentPainter {
             if (time) bbox_ms += performance.now() - bbox_t1;
         }
 
+        layer.graphics?.dispose();
         layer.graphics = this.gfx.end_layer();
         layer.bboxes = bboxes;
 

@@ -12,13 +12,7 @@
  * the exact one, and the renderer picks by zoom.
  */
 
-/** One version of an outline. */
-export interface OutlineLevel {
-    /** Largest distance from the exact outline, in board units. */
-    tolerance: number;
-    /** Segments as x1, y1, x2, y2. */
-    segments: Float32Array;
-}
+import type { OutlineLevel } from "../graphics/shapes";
 
 /** Finest first; the first level is exact. */
 export type ZoneOutline = OutlineLevel[];

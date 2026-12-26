@@ -25,7 +25,13 @@ import { Color } from "../../base/color";
 import type { IDisposable } from "../../base/disposable";
 import { Matrix3, Vec2 } from "../../base/math";
 import type { LayerTint } from "../renderer";
-import { Circle, Outline, Polygon, Polyline } from "../shapes";
+import {
+    Circle,
+    Outline,
+    Polygon,
+    Polyline,
+    type OutlineLevel,
+} from "../shapes";
 import { triangulate } from "./triangulate";
 import {
     build_ranges,
@@ -94,6 +100,20 @@ function pack_color(color: Color | false | null): number {
 }
 
 /**
+ * Draw what follows in one colour. For sets whose colour attribute is not an
+ * array: they then read this value, which belongs to the context.
+ */
+function set_color(gl: WebGL2RenderingContext, at: GLint, packed: number) {
+    gl.vertexAttrib4f(
+        at,
+        (packed & 255) / 255,
+        ((packed >>> 8) & 255) / 255,
+        ((packed >>> 16) & 255) / 255,
+        (packed >>> 24) / 255,
+    );
+}
+
+/**
  * A set of pills: the segments of stroked polylines, filled circles and rings.
  *
  * Each pill is one instance, expanded and shaded from its exact geometry in
@@ -121,13 +141,16 @@ export class PillSet implements IDisposable {
         );
     }
 
+    /** @param colored - false to be drawn in the colour given to render() */
     constructor(
         public gl: WebGL2RenderingContext,
         public shader: ShaderProgram,
+        colored = true,
     ) {
         this.#vao = new VertexArray(gl);
         this.#buffer = new Buffer(gl);
         for (const name of ["a_ends", "a_radii", "a_color"]) {
+            if (name === "a_color" && !colored) continue;
             gl.enableVertexAttribArray(shader[name]);
             gl.vertexAttribDivisor(shader[name], 1);
         }
@@ -200,8 +223,11 @@ export class PillSet implements IDisposable {
      * Segments (x1, y1, x2, y2) with a packed colour each, stroked `width` CSS
      * pixels wide.
      */
-    set_segments(segments: Float32Array, packed: Uint32Array, width: number) {
-        this.ranges = cull_segments(segments, packed) ?? undefined;
+    set_segments(
+        segments: Float32Array,
+        packed: Uint32Array | undefined,
+        width: number,
+    ) {
         const count = segments.length / 4;
         const floats = new Float32Array(count * PillSet.#words);
         const colors = new Uint32Array(floats.buffer);
@@ -211,7 +237,7 @@ export class PillSet implements IDisposable {
             floats[o + 2] = segments[i * 4 + 2]!;
             floats[o + 3] = segments[i * 4 + 3]!;
             floats[o + 4] = -width / 2;
-            colors[o + 6] = packed[i]!;
+            if (packed) colors[o + 6] = packed[i]!;
         }
         this.#upload(floats, count);
     }
@@ -223,8 +249,11 @@ export class PillSet implements IDisposable {
         return visible_draws(this.ranges, view);
     }
 
-    render(draws: [number, number][]) {
+    render(draws: [number, number][], color?: number) {
         this.#vao.bind();
+        if (color !== undefined) {
+            set_color(this.gl, this.shader["a_color"], color);
+        }
         this.#buffer.bind();
         if (this.ranges) cull_stats.held += this.count * 4;
         for (const [first, count] of draws) {
@@ -275,7 +304,7 @@ export class PolygonSet implements IDisposable {
     shader: ShaderProgram;
     vao: VertexArray;
     position_buf: Buffer;
-    color_buf: Buffer;
+    color_buf?: Buffer;
     vertex_count: number;
 
     /**
@@ -294,20 +323,24 @@ export class PolygonSet implements IDisposable {
      * Create a new polygon set.
      * @param {WebGL2RenderingContext} gl
      * @param {ShaderProgram?} shader - optional override for the shader program used when drawing.
+     * @param colored - false to be drawn in the colour given to render()
      */
     constructor(
         public gl: WebGL2RenderingContext,
         shader: ShaderProgram,
+        colored = true,
     ) {
         this.shader = shader;
         this.vao = new VertexArray(gl);
         this.position_buf = this.vao.buffer(this.shader["a_position"], 2);
-        this.color_buf = this.vao.buffer(
-            this.shader["a_color"],
-            4,
-            gl.UNSIGNED_BYTE,
-            true,
-        );
+        if (colored) {
+            this.color_buf = this.vao.buffer(
+                this.shader["a_color"],
+                4,
+                gl.UNSIGNED_BYTE,
+                true,
+            );
+        }
         this.vertex_count = 0;
     }
 
@@ -317,7 +350,7 @@ export class PolygonSet implements IDisposable {
     dispose() {
         this.vao.dispose();
         this.position_buf.dispose();
-        this.color_buf.dispose();
+        this.color_buf?.dispose();
     }
 
     /**
@@ -381,20 +414,30 @@ export class PolygonSet implements IDisposable {
         const triangle_ranges = cull_triangles(vertex_data, color_data);
         if (triangle_ranges) this.ranges = triangle_ranges;
         this.position_buf.set(vertex_data);
-        this.color_buf.set(color_data);
+        this.color_buf?.set(color_data);
         this.vertex_count = vertex_data_idx / 2;
         starts.push(this.vertex_count);
         return starts;
     }
 
+    /** Upload triangles that are grouped for culling already. */
+    set_grouped(vertices: Float32Array, ranges: CullRange[]) {
+        this.position_buf.set(vertices);
+        this.vertex_count = vertices.length / 2;
+        this.ranges = ranges;
+    }
+
     /** Per-cell vertex ranges, when the set was large enough to cull. */
     ranges?: CullRange[];
 
-    render(view?: Box) {
+    render(view?: Box, color?: number) {
         if (!this.vertex_count) {
             return;
         }
         this.vao.bind();
+        if (color !== undefined) {
+            set_color(this.gl, this.shader["a_color"], color);
+        }
         draw_ranges(this.gl, this.vertex_count, this.ranges, view);
     }
 }
@@ -490,9 +533,26 @@ class OutlineSet implements IDisposable {
                 o += part.length;
             });
             const set = new PillSet(gl, shader);
+            set.ranges = cull_segments(segments, colors) ?? undefined;
             set.set_segments(segments, colors, OUTLINE_WIDTH);
             this.#levels.push({ tolerance, set });
         }
+    }
+
+    /** One outline grouped for culling already, drawn in any colour. */
+    static grouped(
+        gl: WebGL2RenderingContext,
+        shader: ShaderProgram,
+        levels: readonly OutlineLevel[],
+    ): OutlineSet {
+        const outline = new OutlineSet(gl, shader, []);
+        for (const { tolerance, segments, ranges } of levels) {
+            const set = new PillSet(gl, shader, false);
+            set.ranges = ranges;
+            set.set_segments(segments, undefined, OUTLINE_WIDTH);
+            outline.#levels.push({ tolerance, set });
+        }
+        return outline;
     }
 
     dispose() {
@@ -507,6 +567,76 @@ class OutlineSet implements IDisposable {
     at(scale: number): PillSet {
         return level_within(this.#levels, OUTLINE_ERROR / scale).set;
     }
+}
+
+/**
+ * GPU geometry that several layers draw, each in its own colour: a zone fill
+ * is on its copper layer and again in a net highlight, and a plane's fill is
+ * by far the largest thing on a board. Known by the array it was made from,
+ * and freed when the last layer that draws it goes.
+ */
+export class SharedGeometry {
+    readonly #entries = new Map<
+        Float32Array,
+        { set: IDisposable; users: number }
+    >();
+
+    get size() {
+        return this.#entries.size;
+    }
+
+    acquire<T extends IDisposable>(key: Float32Array, make: () => T): T {
+        let entry = this.#entries.get(key);
+        if (!entry) {
+            entry = { set: make(), users: 0 };
+            this.#entries.set(key, entry);
+        }
+        entry.users += 1;
+        return entry.set as T;
+    }
+
+    release(key: Float32Array) {
+        const entry = this.#entries.get(key);
+        if (!entry || --entry.users > 0) return;
+        entry.set.dispose();
+        this.#entries.delete(key);
+    }
+}
+
+/** A layer's own set, or a shared one and the colour to draw it in. */
+interface Part<T> {
+    set: T;
+    shared?: { key: Float32Array; color: number };
+}
+
+/**
+ * Split `shapes` into parts, keeping their order: within a layer the first
+ * shape drawn at a pixel wins. Shapes without a key are batched.
+ */
+function to_parts<S extends { color: Color | false | null }, T>(
+    shapes: readonly S[],
+    key_of: (shape: S) => Float32Array | undefined,
+    batch: (shapes: S[]) => T,
+    share: (key: Float32Array, shape: S) => T,
+): Part<T>[] {
+    const parts: Part<T>[] = [];
+    let run: S[] = [];
+    const flush = () => {
+        if (run.length) parts.push({ set: batch(run) });
+        run = [];
+    };
+    for (const shape of shapes) {
+        const key = key_of(shape);
+        if (!key) {
+            run.push(shape);
+            continue;
+        }
+        flush();
+        const color = pack_color(shape.color);
+        parts.push({ set: share(key, shape), shared: { key, color } });
+    }
+    flush();
+    return parts;
 }
 
 const polyline_box = (l: Polyline): Box => points_box(l.points, l.width / 2);
@@ -557,10 +687,10 @@ export class PrimitiveSet implements IDisposable {
     #lines: Polyline[] = [];
     #outlines: Outline[] = [];
 
-    #polygon_set?: PolygonSet;
+    #fills: Part<PolygonSet>[] = [];
     #circle_set?: PillSet;
     #line_set?: PillSet;
-    #outline_set?: OutlineSet;
+    #edges: Part<OutlineSet>[] = [];
 
     /**
      * Create a new primitive set
@@ -569,16 +699,21 @@ export class PrimitiveSet implements IDisposable {
         public gl: WebGL2RenderingContext,
         private readonly shader_programs: Map<ShaderTypes, ShaderProgram>,
         private readonly state: BlendState,
+        private readonly shared: SharedGeometry,
     ) {}
 
     /**
      * Release GPU resources
      */
     dispose() {
-        this.#polygon_set?.dispose();
+        for (const { set, shared } of [...this.#fills, ...this.#edges]) {
+            if (shared) this.shared.release(shared.key);
+            else set.dispose();
+        }
+        this.#fills = [];
+        this.#edges = [];
         this.#circle_set?.dispose();
         this.#line_set?.dispose();
-        this.#outline_set?.dispose();
     }
 
     /**
@@ -587,10 +722,8 @@ export class PrimitiveSet implements IDisposable {
     clear() {
         this.dispose();
 
-        this.#polygon_set = undefined;
         this.#circle_set = undefined;
         this.#line_set = undefined;
-        this.#outline_set = undefined;
 
         this.#polygons = [];
         this.#circles = [];
@@ -632,12 +765,24 @@ export class PrimitiveSet implements IDisposable {
     commit() {
         const pill_shader = this.shader_programs.get(ShaderTypes.PillSet)!;
         if (this.#polygons.length) {
-            this.#polygon_set = new PolygonSet(
-                this.gl,
-                this.shader_programs.get(ShaderTypes.PolygonSet)!,
+            const { gl } = this;
+            const shader = this.shader_programs.get(ShaderTypes.PolygonSet)!;
+            this.#fills = to_parts(
+                this.#polygons,
+                (p) => (p.ranges ? p.vertices : undefined),
+                (polygons) => {
+                    // Polygons are culled per triangle inside set().
+                    const set = new PolygonSet(gl, shader);
+                    set.set(polygons);
+                    return set;
+                },
+                (vertices, { ranges }) =>
+                    this.shared.acquire(vertices, () => {
+                        const set = new PolygonSet(gl, shader, false);
+                        set.set_grouped(vertices, ranges!);
+                        return set;
+                    }),
             );
-            // Polygons are culled per triangle inside set().
-            this.#polygon_set.set(this.#polygons);
             this.#polygons = undefined!;
         }
         if (this.#lines.length) {
@@ -661,10 +806,16 @@ export class PrimitiveSet implements IDisposable {
             this.#circles = undefined!;
         }
         if (this.#outlines.length) {
-            this.#outline_set = new OutlineSet(
-                this.gl,
-                pill_shader,
+            const { gl } = this;
+            this.#edges = to_parts(
                 this.#outlines,
+                ({ levels }) =>
+                    levels[0]?.ranges ? levels[0].segments : undefined,
+                (outlines) => new OutlineSet(gl, pill_shader, outlines),
+                (segments, { levels }) =>
+                    this.shared.acquire(segments, () =>
+                        OutlineSet.grouped(gl, pill_shader, levels),
+                    ),
             );
             this.#outlines = undefined!;
         }
@@ -673,10 +824,10 @@ export class PrimitiveSet implements IDisposable {
     /** Vertices held by this layer's sets; for diagnostics. */
     get vertex_count() {
         return (
-            (this.#polygon_set?.vertex_count ?? 0) +
+            this.#fills.reduce((sum, { set }) => sum + set.vertex_count, 0) +
             (this.#line_set?.count ?? 0) * 4 +
             (this.#circle_set?.count ?? 0) * 4 +
-            (this.#outline_set?.count ?? 0) * 4
+            this.#edges.reduce((sum, { set }) => sum + set.count, 0) * 4
         );
     }
 
@@ -701,27 +852,34 @@ export class PrimitiveSet implements IDisposable {
                 matrix.elements[0]! * frame.half_viewport[0],
                 matrix.elements[1]! * frame.half_viewport[1],
             ) || 0;
-        const outlines = this.#outline_set?.at(scale);
+        const edges = this.#edges.map(({ set, shared }) => ({
+            set: set.at(scale),
+            color: shared?.color,
+        }));
         // The world box this matrix shows, for culled sets only.
         const culled =
-            this.#polygon_set?.ranges ||
+            this.#fills.some(({ set }) => set.ranges) ||
             this.#line_set?.ranges ||
             this.#circle_set?.ranges ||
-            outlines?.ranges;
+            edges.some(({ set }) => set.ranges);
         const view = culled ? view_box(matrix.inverse()) : undefined;
 
-        if (this.#polygon_set) {
-            const { shader } = this.#polygon_set;
+        if (this.#fills.length) {
+            const shader = this.shader_programs.get(ShaderTypes.PolygonSet)!;
             shader.bind();
             shader["u_matrix"].mat3f(false, matrix.elements);
             shader["u_depth"].f1(depth + DEPTH_RANGE);
             shader["u_alpha"].f1(alpha);
             shader["u_tint"].f4(...tint);
-            this.#polygon_set.render(view);
+            for (const { set, shared } of this.#fills) {
+                set.render(view, shared?.color);
+            }
         }
 
-        const pills = [this.#circle_set, this.#line_set].filter((s) => !!s);
-        if (!pills.length && !outlines) return;
+        const pills = [this.#circle_set, this.#line_set]
+            .filter((s) => !!s)
+            .map((set) => ({ set, color: undefined }));
+        if (!pills.length && !edges.length) return;
 
         const shader = this.shader_programs.get(ShaderTypes.PillSet)!;
         shader.bind();
@@ -736,23 +894,23 @@ export class PrimitiveSet implements IDisposable {
             shader["u_alpha"].f1(alpha);
             this.#render_pills(shader, pills, view, true);
         }
-        if (outlines) {
+        if (edges.length) {
             // Above the layer's fills.
             shader["u_depth"].f1(depth + 2 * DEPTH_RANGE);
             shader["u_alpha"].f1(alpha * OUTLINE_GAIN);
-            this.#render_pills(shader, [outlines], view, false);
+            this.#render_pills(shader, edges, view, false);
         }
     }
 
     /** See pill.frag.glsl for the passes. */
     #render_pills(
         shader: ShaderProgram,
-        sets: PillSet[],
+        sets: { set: PillSet; color?: number }[],
         view: Box | undefined,
         measure: boolean,
     ) {
         const { gl } = this;
-        const draws = sets.map((set) => set.draws(view));
+        const draws = sets.map(({ set }) => set.draws(view));
         const drawn = draws.flat().reduce((sum, [, count]) => sum + count, 0);
         if (!drawn) return;
 
@@ -760,7 +918,7 @@ export class PrimitiveSet implements IDisposable {
         if (measure && blended && drawn <= MEASURED_PILLS) {
             gl.colorMask(false, false, false, false);
             shader["u_measure"].f1(1);
-            sets.forEach((set, i) => set.render(draws[i]!));
+            sets.forEach(({ set, color }, i) => set.render(draws[i]!, color));
             gl.colorMask(true, true, true, true);
         }
 
@@ -768,7 +926,7 @@ export class PrimitiveSet implements IDisposable {
         this.state.blend = true;
         shader["u_measure"].f1(0);
         shader["u_opaque"].f1(blended ? 0 : 1);
-        sets.forEach((set, i) => set.render(draws[i]!));
+        sets.forEach(({ set, color }, i) => set.render(draws[i]!, color));
         this.state.blend = blended;
     }
 }

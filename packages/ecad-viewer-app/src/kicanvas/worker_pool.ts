@@ -1,4 +1,5 @@
 import type { ZoneOutline } from "../kicad/zone-outline";
+import type { CullRange } from "../graphics/webgl/cull";
 import * as Comlink from "comlink";
 import type { ParseResult } from "./parser.worker";
 
@@ -6,9 +7,13 @@ type ParserAPI = {
     set_perf_log(enabled: boolean): Promise<void> | void;
     parse_board(buffer: ArrayBuffer): Promise<ParseResult>;
     split_board(buffer: ArrayBuffer, k: number): Promise<ArrayBuffer[]>;
-    prepare_fills(
-        rings: Float64Array[],
-    ): Promise<{ triangles: Float32Array; outline: ZoneOutline }[]>;
+    prepare_fills(rings: Float64Array[]): Promise<
+        {
+            triangles: Float32Array;
+            ranges?: CullRange[];
+            outline: ZoneOutline;
+        }[]
+    >;
     parse_schematic(buffer: ArrayBuffer): Promise<ParseResult>;
 };
 

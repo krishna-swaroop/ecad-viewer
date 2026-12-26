@@ -227,7 +227,15 @@ export class ViewLayerSet implements IDisposable {
      * Dispose of any resources held by layers
      */
     dispose() {
-        this.#overlay.dispose();
+        for (const layer of [
+            this.#overlay,
+            this.#selection_bg,
+            this.#selection_fg,
+            this.#selection_under,
+            this.#selection_mask,
+        ]) {
+            layer.dispose();
+        }
         for (const placement of this.#extension_layers.values()) {
             for (const layer of placement.values()) layer.dispose();
             placement.clear();
