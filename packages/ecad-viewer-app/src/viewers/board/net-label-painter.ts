@@ -519,36 +519,53 @@ function shaped_line(text: string, size: Vec2, angle: Angle): Vec2[][] {
     return strokes;
 }
 
+/** A label line's strokes, and where they go. */
+export interface PlacedLine {
+    strokes: Vec2[][];
+    x: number;
+    y: number;
+    width: number;
+}
+
 /**
- * Stroke a label into the renderer's current layer. Each line's y offset is
+ * Shape a label's lines, ready to be drawn. Each line's y offset is
  * applied in the label's own frame and then rotated with the label.
  *
  * Lines are shaped at the origin once (see `shaped_line`) and translated
- * here; the font rotates about the text origin, so translating the shaped
+ * as they are drawn; the font rotates about the text origin, so translating the shaped
  * strokes is exactly what drawing at `position` would produce.
  */
+export function shape_label(layout: LabelLayout): PlacedLine[] {
+    const placed: PlacedLine[] = [];
+    for (const line of layout.lines) {
+        if (!line.text) continue;
+        const offset = layout.angle.rotate_point(new Vec2(0, line.y));
+        placed.push({
+            strokes: shaped_line(line.text, line.size, layout.angle),
+            x: layout.position.x + offset.x,
+            y: layout.position.y + offset.y,
+            width: line.stroke,
+        });
+    }
+    return placed;
+}
+
+/** Stroke shaped lines into the renderer's current layer. */
+export function draw_lines(
+    gfx: Renderer,
+    lines: readonly PlacedLine[],
+    color: Color,
+): void {
+    for (const { strokes, x, y, width } of lines) {
+        gfx.placed_polylines(strokes, x, y, width, color);
+    }
+}
+
+/** Shape a label and stroke it into the renderer's current layer. */
 export function draw_label(
     gfx: Renderer,
     layout: LabelLayout,
     color: Color,
 ): void {
-    for (const line of layout.lines) {
-        if (!line.text) continue;
-        const offset = layout.angle.rotate_point(new Vec2(0, line.y));
-        const px = layout.position.x + offset.x;
-        const py = layout.position.y + offset.y;
-
-        const strokes = shaped_line(line.text, line.size, layout.angle);
-        const placed = new Array<Vec2[]>(strokes.length);
-        for (let i = 0; i < strokes.length; i++) {
-            const stroke = strokes[i]!;
-            const points = new Array<Vec2>(stroke.length);
-            for (let j = 0; j < stroke.length; j++) {
-                const p = stroke[j]!;
-                points[j] = new Vec2(p.x + px, p.y + py);
-            }
-            placed[i] = points;
-        }
-        gfx.polylines(placed, line.stroke, color);
-    }
+    draw_lines(gfx, shape_label(layout), color);
 }
